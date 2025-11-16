@@ -38,7 +38,7 @@ internal_sensor_dimensions() -> 3.           % Options: 1-10 (trading state dime
 specie_size_limit() -> 2.                    % Options: 1-100 (max agents per species)
 init_specie_size() -> 2.                     % Options: 1-50 (initial agents per species)
 evaluations_limit() -> 10.                  % Options: 10-100000 (max evaluations per run)
-generation_limit() -> 100.                     % Options: 1-1000 (max generations per run)
+generation_limit() -> 7.                     % Options: 1-1000 (max generations per run)
 survival_percentage() -> 0.5.                % Options: 0.1-0.9 (percentage of agents that survive)
 tot_runs() -> 1.                             % Options: 1-100 (number of benchmark runs)
 
@@ -93,3 +93,10 @@ source_directory() -> "../data/fx_tables/".     % Options: any valid directory p
 log_directory() -> "../data/logs/".             % Options: any valid directory path
 actuator_debug_tag() -> false.               % Options: true, false (enables trade-by-trade debug output)
 sensor_debug_tag() -> false.                 % Options: true, false (enables sensor debug output)
+send_to_gpu() -> true.                      % Options: true, false (temporary GPU simulation toggle)
+
+%% === Python Configuration ===
+python_executable() -> "../../.venv/bin/python3".  % Options: path to Python 3 executable (use venv for GPU dependencies)
+
+%% === Fitness Configuration ===
+fitness_offset() -> 300.0.                        % Options: any positive number (offset added to all fitness values to ensure positive)

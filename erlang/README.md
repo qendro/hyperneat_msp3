@@ -19,6 +19,8 @@ launcher:start().
 cd /Users/qendrim/Documents/OSXcode/HyperNeat_Test1/hyperneat_mps3/erlang
 make all
 make shell
+
+erl -pa ebin
 ```
 ``` erlang
 # Inside container:

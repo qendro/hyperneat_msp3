@@ -130,7 +130,7 @@ handle_cast({Agent_Id,terminated,Fitness},S) when S#state.evolutionary_algorithm
 	OpTag = S#state.op_tag,
 	OpMode = S#state.op_mode,
 	AgentsLeft = S#state.agents_left,
-			case (AgentsLeft-1) =< 0 of
+		case (AgentsLeft-1) =< 0 of
 		true ->
 			qlog:generation_boundary(Population_Id, S#state.pop_gen, "END"),
 			qlog:evolution_milestone("GENERATION_COMPLETE", lists:flatten(io_lib:format("Gen ~p completed with ~p agents", [S#state.pop_gen, S#state.tot_agents]))),
@@ -401,12 +401,18 @@ extract_SpecieAgentIds(Specie_Id)->
 %extract_SpecieAgentIds/1 returns a list of agent ids to the caller.
 
 summon_agents(OpMode,Agent_Ids)->
-	summon_agents(OpMode,Agent_Ids,[]).
-summon_agents(OpMode,[Agent_Id|Agent_Ids],Acc)->
-%	io:format("Agent_Id:~p~n",[Agent_Id]),
+	case config:send_to_gpu() of
+		true ->
+			lists:reverse(gpu_agents:start_agents(self(), Agent_Ids, [{op_mode, OpMode}]));
+		false ->
+			summon_agents_cpu(OpMode, Agent_Ids, [])
+	end.
+
+summon_agents_cpu(OpMode,[Agent_Id|Agent_Ids],Acc)->
+	%	io:format("Agent_Id:~p~n",[Agent_Id]),
 	Agent_PId = exoself:start(Agent_Id,self()),
-	summon_agents(OpMode,Agent_Ids,[{Agent_Id,Agent_PId}|Acc]);
-summon_agents(_OpMode,[],Acc)->
+	summon_agents_cpu(OpMode,Agent_Ids,[{Agent_Id,Agent_PId}|Acc]);
+summon_agents_cpu(_OpMode,[],Acc)->
 	%fx:log(io_lib:format("_OpMode:~p, Acc:~p~n",[_OpMode,Acc])),
 	Acc.
 %The summon_agents/2 and summon_agents/3 spawns all the agents in the Agent_ids list, and returns to the caller a list of tuples as follows: [{Agent_Id,Agent_PId}...].

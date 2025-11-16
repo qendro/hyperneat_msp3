@@ -1,6 +1,6 @@
 
 -module(qlog).
--export([agent/2, l1msg/2, l2msg/2, l3msg/2, morph/2, agent_morph/2, delete_agent_folder/1, init_debug/2, spawn_debug/2, ets_debug/2, process_debug/2, population/2, architecture/2, training/2, trading/2, genotype_snapshot/2, genotype_creation/1, genotype_mutation/3, genotype_fitness/3, genotype_weight_update/3, log_comment/2, generation_boundary/3, lineage_tracking/3, population_summary/2, evolution_milestone/2]).
+-export([agent/2, l1msg/2, l2msg/2, l3msg/2, morph/2, agent_morph/2, delete_agent_folder/1, delete_log_folder/0, init_debug/2, spawn_debug/2, ets_debug/2, process_debug/2, population/2, architecture/2, training/2, trading/2, genotype_snapshot/2, genotype_creation/1, genotype_mutation/3, genotype_fitness/3, genotype_weight_update/3, log_comment/2, generation_boundary/3, lineage_tracking/3, population_summary/2, evolution_milestone/2]).
 -include("records.hrl").
 
 %% ============================================================================
@@ -274,6 +274,83 @@ format_timestamp() ->
     {{Y,Mo,D},{H,Mi,S}} = calendar:local_time(),
     lists:flatten(io_lib:format("~4..0B-~2..0B-~2..0B ~2..0B:~2..0B:~2..0B",
         [Y,Mo,D,H,Mi,S])).
+
+%% ============================================================================
+%% LOG FOLDER MANAGEMENT
+%% ============================================================================
+
+%% Delete the entire log folder and all its contents
+%% Uses log_directory() from config.erl
+%% Output: ok | {error, Reason}
+delete_log_folder() ->
+    LogRoot = log_root(),
+    case filelib:is_dir(LogRoot) of
+        true ->
+            % Recursively delete all files and directories
+            case delete_directory_recursive(LogRoot) of
+                ok ->
+                    io:format("Successfully deleted log folder: ~s~n", [LogRoot]),
+                    ok;
+                Error ->
+                    io:format("Error deleting log folder ~s: ~p~n", [LogRoot, Error]),
+                    Error
+            end;
+        false ->
+            io:format("Log folder does not exist: ~s~n", [LogRoot]),
+            ok
+    end.
+
+%% Helper function to recursively delete a directory and all its contents
+delete_directory_recursive(Dir) ->
+    case filelib:is_dir(Dir) of
+        true ->
+            % Get all files and directories
+            case file:list_dir(Dir) of
+                {ok, Files} ->
+                    % Delete each item (file or subdirectory)
+                    DeleteResult = lists:foldl(
+                        fun(Item, Acc) ->
+                            Path = filename:join(Dir, Item),
+                            case filelib:is_dir(Path) of
+                                true ->
+                                    % Recursively delete subdirectory
+                                    case delete_directory_recursive(Path) of
+                                        ok -> Acc;
+                                        Error -> [{subdir_error, Path, Error} | Acc]
+                                    end;
+                                false ->
+                                    % Delete file
+                                    case file:delete(Path) of
+                                        ok -> Acc;
+                                        {error, enoent} -> Acc; % Already deleted
+                                        Error -> [{file_error, Path, Error} | Acc]
+                                    end
+                            end
+                        end,
+                        [],
+                        Files
+                    ),
+                    % If any deletions failed, return error
+                    case DeleteResult of
+                        [] ->
+                            % All files deleted, now delete the directory itself
+                            case file:del_dir(Dir) of
+                                ok -> ok;
+                                {error, enoent} -> ok; % Already deleted
+                                {error, enotempty} ->
+                                    % Directory still not empty, try again
+                                    delete_directory_recursive(Dir);
+                                Error -> Error
+                            end;
+                        Errors ->
+                            {error, {deletion_errors, Errors}}
+                    end;
+                Error ->
+                    Error
+            end;
+        false ->
+            ok
+    end.
 
 %% ============================================================================
 %% AGENT FOLDER MANAGEMENT
