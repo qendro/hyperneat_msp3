@@ -141,6 +141,10 @@ loop(S,ExoSelf_PId,[SI_PId|SI_PIds],[MI_PId|MI_PIds],SIAcc,MIAcc)->
 			NId = S#state.id,
 			ExoSelf_PId ! {self(),NId,S#state.si_pidps_backup,S#state.mi_pidps_backup},
 			loop(S,ExoSelf_PId,[SI_PId|SI_PIds],[MI_PId|MI_PIds],SIAcc,MIAcc);
+		{ExoSelf_PId,get_current_weights}->
+			NId = S#state.id,
+			ExoSelf_PId ! {self(),NId,S#state.si_pidps_current,S#state.mi_pidps_current},
+			loop(S,ExoSelf_PId,[SI_PId|SI_PIds],[MI_PId|MI_PIds],SIAcc,MIAcc);
 		{ExoSelf_PId,terminate}->
 			%io:format("Neuron:~p is terminating.~n",[self()])
 			ok

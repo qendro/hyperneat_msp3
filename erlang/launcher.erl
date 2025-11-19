@@ -32,6 +32,10 @@ start(BenchmarkId) ->
     polis:sync(),
     fx:log("Polis synced"),
     
+    % Initialize GPU spec storage
+    gpu_spec_storage:init(),
+    fx:log("GPU spec storage initialized"),
+    
     ensure_fx_complete(BenchmarkId).
 
 %% Wait until FX signals readiness, then kick off the benchmarker

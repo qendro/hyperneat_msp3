@@ -1,6 +1,6 @@
 
 -module(qlog).
--export([agent/2, l1msg/2, l2msg/2, l3msg/2, morph/2, agent_morph/2, delete_agent_folder/1, delete_log_folder/0, init_debug/2, spawn_debug/2, ets_debug/2, process_debug/2, population/2, architecture/2, training/2, trading/2, genotype_snapshot/2, genotype_creation/1, genotype_mutation/3, genotype_fitness/3, genotype_weight_update/3, log_comment/2, generation_boundary/3, lineage_tracking/3, population_summary/2, evolution_milestone/2]).
+-export([agent/2, l1msg/2, l2msg/2, l3msg/2, morph/2, agent_morph/2, delete_agent_folder/1, delete_log_folder/0, delete_all/0, init_debug/2, spawn_debug/2, ets_debug/2, process_debug/2, population/2, architecture/2, training/2, trading/2, genotype_snapshot/2, genotype_creation/1, genotype_mutation/3, genotype_fitness/3, genotype_weight_update/3, log_comment/2, generation_boundary/3, lineage_tracking/3, population_summary/2, evolution_milestone/2, benchmarker/2, gpu_spec/1, gpu_manager/1, gpu_timing/1, gpu_batch/1]).
 -include("records.hrl").
 
 %% ============================================================================
@@ -197,6 +197,9 @@ log_comment(Agent_Id, Comment) ->
 log_root() ->
     filename:absname(config:log_directory()).
 
+get_log_root_dir() ->
+	log_root().
+
 join_path([First | Rest]) ->
     lists:foldl(fun(Segment, Acc) -> filename:join(Acc, Segment) end, First, Rest).
 
@@ -214,6 +217,36 @@ write_log(ExoSelf_PId, Msg) ->
     Timestamp = format_timestamp(),
     io:format(F, "~s | ~s~n", [Timestamp, Msg]),
     file:close(F).
+
+benchmarker(RunId, Msg) ->
+    RootDir = get_log_root_dir(), BenchDir = filename:join(RootDir, "Benchmarker"), BenchFile = filename:join(BenchDir, "benchmarker.log"), ok = filelib:ensure_dir(BenchFile), Timestamp = format_timestamp(), Line = io_lib:format("~s | [RUN:~p] ~s~n", [Timestamp, RunId, Msg]), ok = file:write_file(BenchFile, Line, [append]).
+
+%% Log GPU spec structure and sizes for diagnosis
+gpu_spec(Msg) ->
+    RootDir = get_log_root_dir(),
+    GpuDir = filename:join(RootDir, "GPU"),
+    GpuFile = filename:join(GpuDir, "gpu_spec.log"),
+    ok = filelib:ensure_dir(GpuFile),
+    Timestamp = format_timestamp(),
+    Line = io_lib:format("~s | ~s~n", [Timestamp, Msg]),
+    ok = file:write_file(GpuFile, Line, [append]).
+
+%% Log GPU process manager events (process creation, message handling, Python communication)
+gpu_manager(Msg) ->
+    RootDir = get_log_root_dir(), BenchDir = filename:join(RootDir, "Benchmarker"), BenchFile = filename:join(BenchDir, "gpu_manager.log"), ok = filelib:ensure_dir(BenchFile), Timestamp = format_timestamp(), Line = io_lib:format("~s | ~s~n", [Timestamp, Msg]), ok = file:write_file(BenchFile, Line, [append]).
+
+%% Log GPU timing events (data packaging, sending, Python processing)
+gpu_timing(Msg) ->
+    RootDir = get_log_root_dir(), BenchDir = filename:join(RootDir, "Benchmarker"), BenchFile = filename:join(BenchDir, "gpu_timing.log"), ok = filelib:ensure_dir(BenchFile), Timestamp = format_timestamp(), Line = io_lib:format("~s | ~s~n", [Timestamp, Msg]), ok = file:write_file(BenchFile, Line, [append]).
+
+gpu_batch(Msg) ->
+    RootDir = get_log_root_dir(),
+    BenchDir = filename:join(RootDir, "Benchmarker"),
+    BenchFile = filename:join(BenchDir, "gpu_batch.log"),
+    ok = filelib:ensure_dir(BenchFile),
+    Timestamp = format_timestamp(),
+    Line = io_lib:format("~s | ~s~n", [Timestamp, Msg]),
+    ok = file:write_file(BenchFile, Line, [append]).
 
 get_logfile(ExoSelf_PId) ->
     % Convert PID to string: <0.123.0> -> "0.123.0"
@@ -272,8 +305,12 @@ get_agent_logfile(Agent_Id) ->
 
 format_timestamp() ->
     {{Y,Mo,D},{H,Mi,S}} = calendar:local_time(),
-    lists:flatten(io_lib:format("~4..0B-~2..0B-~2..0B ~2..0B:~2..0B:~2..0B",
-        [Y,Mo,D,H,Mi,S])).
+    {_Mega, _Sec, Micro} = os:timestamp(),
+    lists:flatten(
+        io_lib:format(
+            "~4..0B-~2..0B-~2..0B ~2..0B:~2..0B:~2..0B.~6..0B",
+            [Y,Mo,D,H,Mi,S,Micro]
+        )).
 
 %% ============================================================================
 %% LOG FOLDER MANAGEMENT
@@ -284,12 +321,71 @@ format_timestamp() ->
 %% Output: ok | {error, Reason}
 delete_log_folder() ->
     LogRoot = log_root(),
-    case filelib:is_dir(LogRoot) of
+    LogResult = case filelib:is_dir(LogRoot) of
         true ->
             % Recursively delete all files and directories
             case delete_directory_recursive(LogRoot) of
                 ok ->
                     io:format("Successfully deleted log folder: ~s~n", [LogRoot]),
+                    ok;
+                LogError ->
+                    io:format("Error deleting log folder ~s: ~p~n", [LogRoot, LogError]),
+                    LogError
+            end;
+        false ->
+            io:format("Log folder does not exist: ~s~n", [LogRoot]),
+            ok
+    end,
+    GpuSpecsRoot = filename:absname("../data/gpu_specs/"),
+    GpuSpecsResult = case filelib:is_dir(GpuSpecsRoot) of
+        true ->
+            case delete_directory_recursive(GpuSpecsRoot) of
+                ok ->
+                    io:format("Successfully deleted gpu_specs folder: ~s~n", [GpuSpecsRoot]),
+                    ok;
+                GpuError ->
+                    io:format("Error deleting gpu_specs folder ~s: ~p~n", [GpuSpecsRoot, GpuError]),
+                    GpuError
+            end;
+        false ->
+            io:format("Gpu_specs folder does not exist: ~s~n", [GpuSpecsRoot]),
+            ok
+    end,
+    case LogResult of
+        ok -> GpuSpecsResult;
+        LogErr -> LogErr
+    end.
+
+%% Delete all system-generated folders and files (logs, specs, mnesia, etc.)
+%% Output: ok | {error, Reason}
+delete_all() ->
+    io:format("Starting comprehensive cleanup...~n", []),
+    Results = [
+        delete_all_logs(),
+        delete_all_gpu_specs(),
+        delete_fx_tables_non_txt(),
+        delete_mnesia_folder(),
+        delete_crash_dumps(),
+        delete_python_caches()
+        %% Add more deletion functions here as needed
+    ],
+    case lists:filter(fun(R) -> R =/= ok end, Results) of
+        [] ->
+            io:format("All cleanup operations completed successfully.~n", []),
+            ok;
+        Errors ->
+            io:format("Some cleanup operations failed: ~p~n", [Errors]),
+            {error, Errors}
+    end.
+
+%% Helper: Delete all log folders
+delete_all_logs() ->
+    LogRoot = log_root(),
+    case filelib:is_dir(LogRoot) of
+        true ->
+            case delete_directory_recursive(LogRoot) of
+                ok ->
+                    io:format("Deleted log folder: ~s~n", [LogRoot]),
                     ok;
                 Error ->
                     io:format("Error deleting log folder ~s: ~p~n", [LogRoot, Error]),
@@ -297,6 +393,223 @@ delete_log_folder() ->
             end;
         false ->
             io:format("Log folder does not exist: ~s~n", [LogRoot]),
+            ok
+    end.
+
+%% Helper: Delete gpu_specs folder
+delete_all_gpu_specs() ->
+    GpuSpecsRoot = filename:absname("../data/gpu_specs/"),
+    case filelib:is_dir(GpuSpecsRoot) of
+        true ->
+            case delete_directory_recursive(GpuSpecsRoot) of
+                ok ->
+                    io:format("Deleted gpu_specs folder: ~s~n", [GpuSpecsRoot]),
+                    ok;
+                Error ->
+                    io:format("Error deleting gpu_specs folder ~s: ~p~n", [GpuSpecsRoot, Error]),
+                    Error
+            end;
+        false ->
+            io:format("Gpu_specs folder does not exist: ~s~n", [GpuSpecsRoot]),
+            ok
+    end.
+
+%% Helper: Delete all files in fx_tables that don't end in .txt
+delete_fx_tables_non_txt() ->
+    FxTablesDir = filename:absname(config:fx_tables_directory()),
+    case filelib:is_dir(FxTablesDir) of
+        true ->
+            case file:list_dir(FxTablesDir) of
+                {ok, Files} ->
+                    NonTxtFiles = lists:filter(
+                        fun(Filename) ->
+                            case filename:extension(Filename) of
+                                ".txt" -> false;
+                                _ -> true
+                            end
+                        end,
+                        Files
+                    ),
+                    Results = lists:map(
+                        fun(Filename) ->
+                            Path = filename:join(FxTablesDir, Filename),
+                            case filelib:is_dir(Path) of
+                                true ->
+                                    case delete_directory_recursive(Path) of
+                                        ok ->
+                                            io:format("Deleted fx_tables directory: ~s~n", [Path]),
+                                            ok;
+                                        Error ->
+                                            io:format("Error deleting fx_tables directory ~s: ~p~n", [Path, Error]),
+                                            Error
+                                    end;
+                                false ->
+                                    case file:delete(Path) of
+                                        ok ->
+                                            io:format("Deleted fx_tables file: ~s~n", [Path]),
+                                            ok;
+                                        {error, enoent} -> ok;
+                                        Error ->
+                                            io:format("Error deleting fx_tables file ~s: ~p~n", [Path, Error]),
+                                            Error
+                                    end
+                            end
+                        end,
+                        NonTxtFiles
+                    ),
+                    case lists:filter(fun(R) -> R =/= ok end, Results) of
+                        [] -> ok;
+                        Errors -> {error, Errors}
+                    end;
+                Error ->
+                    io:format("Error listing fx_tables directory ~s: ~p~n", [FxTablesDir, Error]),
+                    Error
+            end;
+        false ->
+            io:format("Fx_tables directory does not exist: ~s~n", [FxTablesDir]),
+            ok
+    end.
+
+%% Helper: Delete Mnesia.nonode@nohost folder
+delete_mnesia_folder() ->
+    MnesiaDir = filename:absname("Mnesia.nonode@nohost"),
+    case filelib:is_dir(MnesiaDir) of
+        true ->
+            case delete_directory_recursive(MnesiaDir) of
+                ok ->
+                    io:format("Deleted Mnesia folder: ~s~n", [MnesiaDir]),
+                    ok;
+                Error ->
+                    io:format("Error deleting Mnesia folder ~s: ~p~n", [MnesiaDir, Error]),
+                    Error
+            end;
+        false ->
+            io:format("Mnesia folder does not exist: ~s~n", [MnesiaDir]),
+            ok
+    end.
+
+%% Helper: Delete Erlang crash dump files
+delete_crash_dumps() ->
+    ErlangDir = filename:absname("."),
+    case file:list_dir(ErlangDir) of
+        {ok, Files} ->
+            CrashDumps = lists:filter(
+                fun(Filename) ->
+                    case filename:extension(Filename) of
+                        ".dump" -> true;
+                        _ -> false
+                    end
+                end,
+                Files
+            ),
+            Results = lists:map(
+                fun(Filename) ->
+                    Path = filename:join(ErlangDir, Filename),
+                    case file:delete(Path) of
+                        ok ->
+                            io:format("Deleted crash dump: ~s~n", [Path]),
+                            ok;
+                        {error, enoent} -> ok;
+                        Error ->
+                            io:format("Error deleting crash dump ~s: ~p~n", [Path, Error]),
+                            Error
+                    end
+                end,
+                CrashDumps
+            ),
+            case lists:filter(fun(R) -> R =/= ok end, Results) of
+                [] -> ok;
+                Errors -> {error, Errors}
+            end;
+        Error ->
+            io:format("Error listing directory for crash dumps: ~p~n", [Error]),
+            Error
+    end.
+
+%% Helper: Delete Python cache files and directories (__pycache__, .pyc, .pyo)
+delete_python_caches() ->
+    PythonDir = filename:absname("../python/"),
+    case filelib:is_dir(PythonDir) of
+        true ->
+            case delete_python_caches_recursive(PythonDir) of
+                ok ->
+                    io:format("Deleted Python caches in: ~s~n", [PythonDir]),
+                    ok;
+                Error ->
+                    io:format("Error deleting Python caches: ~p~n", [Error]),
+                    Error
+            end;
+        false ->
+            io:format("Python directory does not exist: ~s~n", [PythonDir]),
+            ok
+    end.
+
+%% Helper: Recursively delete Python cache files and directories
+delete_python_caches_recursive(Dir) ->
+    case filelib:is_dir(Dir) of
+        true ->
+            case file:list_dir(Dir) of
+                {ok, Items} ->
+                    Results = lists:map(
+                        fun(Item) ->
+                            Path = filename:join(Dir, Item),
+                            case Item of
+                                "__pycache__" ->
+                                    % Delete entire __pycache__ directory
+                                    case delete_directory_recursive(Path) of
+                                        ok ->
+                                            io:format("Deleted __pycache__: ~s~n", [Path]),
+                                            ok;
+                                        Error ->
+                                            io:format("Error deleting __pycache__ ~s: ~p~n", [Path, Error]),
+                                            Error
+                                    end;
+                                _ ->
+                                    % Check if it's a .pyc or .pyo file
+                                    case filename:extension(Item) of
+                                        ".pyc" ->
+                                            case file:delete(Path) of
+                                                ok ->
+                                                    io:format("Deleted .pyc: ~s~n", [Path]),
+                                                    ok;
+                                                {error, enoent} -> ok;
+                                                Error ->
+                                                    io:format("Error deleting .pyc ~s: ~p~n", [Path, Error]),
+                                                    Error
+                                            end;
+                                        ".pyo" ->
+                                            case file:delete(Path) of
+                                                ok ->
+                                                    io:format("Deleted .pyo: ~s~n", [Path]),
+                                                    ok;
+                                                {error, enoent} -> ok;
+                                                Error ->
+                                                    io:format("Error deleting .pyo ~s: ~p~n", [Path, Error]),
+                                                    Error
+                                            end;
+                                        _ ->
+                                            % Recursively process subdirectories (but skip .venv)
+                                            case filelib:is_dir(Path) of
+                                                true ->
+                                                    case Item of
+                                                        ".venv" -> ok; % Skip virtual environment
+                                                        _ -> delete_python_caches_recursive(Path)
+                                                    end;
+                                                false -> ok
+                                            end
+                                    end
+                            end
+                        end,
+                        Items
+                    ),
+                    case lists:filter(fun(R) -> R =/= ok end, Results) of
+                        [] -> ok;
+                        Errors -> {error, Errors}
+                    end;
+                Error ->
+                    Error
+            end;
+        false ->
             ok
     end.
 
@@ -394,4 +707,3 @@ delete_agent_folder(Agent_Identifier) ->
                     Error
             end
     end.
-

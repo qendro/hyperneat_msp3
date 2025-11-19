@@ -27,7 +27,9 @@
 	substrate_pid,
 	cpp_pids=[],
 	cep_pids=[],
-	opmode
+	opmode,
+	gpu_port_pid=undefined,
+	retry_count=0
 }).
 
 start(Agent_Id)->
@@ -59,13 +61,12 @@ prep(Agent_Id,PM_PId,OpMode)->
 	ScapePIds = spawn_Scapes(IdsNPIds,SIds,AIds,Agent_Id,OpMode),
 	%fx:log(io_lib:format("ScapePIds:~p~n",[ScapePIds])),
 	%qlog:init_debug(self(), io_lib:format("Starting cerebral unit spawning | Cortex: 1 | Sensors: ~p | Actuators: ~p | Neurons: ~p", [length(SIds), length(AIds), length(NIds)])),
-	% TEMP BYPASS: do not spawn cortex process in this dev step.
-	% insert a mapping so link_Cortex and ets lookups still succeed
-	ets:insert(IdsNPIds, {Cx#cortex.id, self()}),
-	ets:insert(IdsNPIds, {self(), Cx#cortex.id}),
+	spawn_CerebralUnits(IdsNPIds,cortex,[Cx#cortex.id]),
 	spawn_CerebralUnits(IdsNPIds,sensor,SIds),
 	spawn_CerebralUnits(IdsNPIds,actuator,AIds),
+	%qlog:benchmarker(Agent_Id, io_lib:format("DEBUG_GPU_PREP | Spawning neurons | count=~p", [length(NIds)])),
 	spawn_CerebralUnits(IdsNPIds,neuron,NIds),
+	%qlog:benchmarker(Agent_Id, io_lib:format("DEBUG_GPU_PREP | Neurons spawned successfully", [])),
 	%qlog:init_debug(self(), io_lib:format("Completed cerebral unit spawning | NIds: ~p", [NIds])),
 	%fx:log(io_lib:format("1SIDs:~p AIDs:~p NIDs:~p~n",[SIds,AIds,NIds])),
 	case A#agent.encoding_type of
@@ -128,7 +129,9 @@ prep(Agent_Id,PM_PId,OpMode)->
 		annealing_parameter=A#agent.annealing_parameter,
 		tuning_duration_f=A#agent.tuning_duration_f,
 		perturbation_range=A#agent.perturbation_range,
-		opmode=OpMode
+		opmode=OpMode,
+		gpu_port_pid=undefined,
+		retry_count=0
 	},
 	%io:format("S:~p~n",[{S,OpMode}]),
 	%fx:log(io_lib:format("Agent:~p Specie:~p Generation:~p~n",[S#state.agent_id,S#state.specie_id,S#state.generation])),	
@@ -142,95 +145,73 @@ prep(Agent_Id,PM_PId,OpMode)->
 	%qlog:agent_morph(S#state.specie_id, io_lib:format("NeuronArchitecture: Pattern: ~p | AF_Distribution: ~p", [A#agent.pattern, dict:to_list(lists:foldl(fun(AF, Dict) -> dict:update_counter(AF, 1, Dict) end, dict:new(), [N_Rec#neuron.af || {N_Id, _} <- NPIds, N_Rec <- [genotype:dirty_read({neuron, N_Id})]]))])),
 	%qlog:agent_morph(S#state.specie_id, io_lib:format("Architecture: ~p | Sensors: ~p | Neurons: ~p | Actuators: ~p", [A#agent.constraint#constraint.connection_architecture, length(Cx#cortex.sensor_ids), length(Cx#cortex.neuron_ids), length(Cx#cortex.actuator_ids)])),
 	%qlog:agent_morph(S#state.specie_id, io_lib:format("Substrate: ~p", [case A#agent.encoding_type of substrate -> Sub_Rec2 = genotype:dirty_read({substrate, A#agent.substrate_id}), {Sub_Rec2#substrate.plasticity, Sub_Rec2#substrate.linkform, Sub_Rec2#substrate.densities, length(Sub_Rec2#substrate.cpp_ids), length(Sub_Rec2#substrate.cep_ids)}; neural -> none end])),
-	%% temporary bypass the cortex for a quick local test: log + fake evaluation
-	temporary_bypass_cortex(S),
 	loop(S,OpMode).
 %The prep/2 function prepares and sets up the exoself's state before dropping into the main loop. The function first reads the agent and cortex records belonging to the Agent_Id NN based system. The function then reads the sensor, actuator, and neuron ids, then spawns the private scapes using the spawn_Scapes/3 function, spawns the cortex, sensor, actuator, and neuron processes, and then finally links up all these processes together using the link_.../2 processes. Once the phenotype has been generated from the genotype, the exoself drops into its main loop.
 
 loop(S,gt)->
-	receive
-		{Cx_PId,evaluation_completed,Fitness,Cycles,Time,GoalReachedFlag}->
-			%io:format("E Msg:~p~n E S:~p~n",[{Cx_PId,evaluation_completed,Fitness,Cycles,Time,GoalReachedFlag},S]),
-			%qlog:l1msg(self(), io_lib:format("Evaluation completed | Attempt: ~p | Fitness: ~p | PrevFitness: ~p | Cycles: ~p | Time: ~pms | Goal: ~p", [S#state.attempt, Fitness, S#state.highest_fitness, Cycles, Time, GoalReachedFlag])),
-			%qlog:training(self(), io_lib:format("Attempt ~p | Fitness: ~p | PrevBest: ~p | Cycles: ~p | Time: ~pms", [S#state.attempt, Fitness, S#state.highest_fitness, Cycles, Time])),
-			IdsNPIds = S#state.idsNpids,
-			{U_HighestFitness,U_Attempt}=case Fitness > S#state.highest_fitness of
-				true ->
-					%qlog:l1msg(self(), io_lib:format("Weight backup | Attempt: ~p | CurrentFitness: ~p | Neurons: ~p", [S#state.attempt, Fitness, length(S#state.npids)])),
-					%qlog:training(self(), io_lib:format("Fitness improved! | Attempt: ~p | NewFitness: ~p | Neurons: ~p", [S#state.attempt, Fitness, length(S#state.npids)])),
-					[NPId ! {self(),weight_backup} || NPId <- S#state.npids],
-					{Fitness,0};
-				false ->
-					Perturbed_NIdPs=get(perturbed),
-					%qlog:l1msg(self(), io_lib:format("Weight restore | Attempt: ~p | BadFitness: ~p | GoodFitness: ~p | Perturbed neurons: ~p", [S#state.attempt, Fitness, S#state.highest_fitness, length(Perturbed_NIdPs)])),
-					[ets:lookup_element(IdsNPIds,NId,2) ! {self(),weight_restore} || {NId,_Spread} <- Perturbed_NIdPs],
-					{S#state.highest_fitness,S#state.attempt+1}
-			end,
-			[PId ! {self(), reset_prep} || PId <- S#state.npids],
-			gather_acks(length(S#state.npids)),
-			[PId ! {self(), reset} || PId <- S#state.npids],
-			case S#state.substrate_pid of
+	%% Decide where to run the evaluation for this attempt: GPU or CPU.
+	case config:send_to_gpu() of
+		true ->
+			%% GPU path: async spec building and evaluation
+			%% CRITICAL: Backup CURRENT weights from running neurons to database BEFORE GPU evaluation
+			backup_genotype_current(S#state.idsNpids, S#state.npids),
+			%% Get or create GPU port process
+			PortPid = case S#state.gpu_port_pid of
 				undefined ->
-					ok;
-				Substrate_PId ->
-					Substrate_PId ! {self(),reset_substrate},
-					receive
-						{Substrate_PId,ready}->
-							ok
-					end
+					case whereis(gpu_port) of
+						undefined ->
+							case gpu_port:start() of
+								{ok, Pid} ->
+									Pid;
+								Error ->
+									qlog:agent(self(), io_lib:format("GPU_PORT_START_FAILED | error=~p, using CPU", [Error])),
+									undefined
+							end;
+						Pid -> Pid
+					end;
+				Pid -> Pid
 			end,
-			U_CycleAcc = S#state.cycle_acc+Cycles,
-			U_TimeAcc = S#state.time_acc+Time,
-			U_EvalAcc = S#state.eval_acc+1,
-			gen_server:cast(S#state.pm_pid,{self(),evaluations,S#state.specie_id,1,Cycles,Time}),
-			case (U_Attempt >= S#state.max_attempts) or (GoalReachedFlag == true) of
-				true ->	%End training
-					%case U_Attempt >= S#state.max_attempts of 
-					%	true -> 
-							%qlog:l1msg(self(), io_lib:format("Max attempts reached | Attempts: ~p | BestFitness: ~p", [S#state.max_attempts, U_HighestFitness])); 
-					%	false -> ok 
-					%end,
-					A=genotype:dirty_read({agent,S#state.agent_id}),
-					genotype:write(A#agent{fitness=U_HighestFitness}),
-					backup_genotype(S#state.idsNpids,S#state.npids),
-					%qlog:agent_morph(S#state.specie_id, io_lib:format("RUN_END | Agent: ~p | Gen: ~p | Evolution: ~p mutations | ~s", [S#state.agent_id, A#agent.generation, length(A#agent.evo_hist), lists:flatten(lists:join(" -> ", lists:map(fun(Op) -> case Op of {{MutOp, _}, _, _, _} -> atom_to_list(MutOp); {{MutOp, _}, _, _} -> atom_to_list(MutOp); {{MutOp, _}, _} -> atom_to_list(MutOp); {MutOp, _, _, _} -> atom_to_list(MutOp); {MutOp, _, _} -> atom_to_list(MutOp); {MutOp, _} -> atom_to_list(MutOp); {MutOp} -> atom_to_list(MutOp); _ -> "unknown" end end, A#agent.evo_hist)))])),
-					%qlog:agent_morph(S#state.specie_id, io_lib:format("Final: Sensors: ~p | Neurons: ~p | Actuators: ~p | Fitness: ~p | Innovation: ~p", [length(S#state.spids), length(S#state.npids), length(S#state.apids), A#agent.fitness, A#agent.innovation_factor])),
-					%qlog:agent_morph(S#state.specie_id, io_lib:format("Final_Substrate: CPPs: ~p | CEPs: ~p", [case A#agent.encoding_type of substrate -> Sub_Rec = genotype:dirty_read({substrate, A#agent.substrate_id}), length(Sub_Rec#substrate.cpp_ids); neural -> 0 end, case A#agent.encoding_type of substrate -> Sub_Rec2 = genotype:dirty_read({substrate, A#agent.substrate_id}), length(Sub_Rec2#substrate.cep_ids); neural -> 0 end])),
-					%qlog:agent(self(), io_lib:format("Agent completed | Mode: gt | Fitness: ~p | Cycles: ~p | Time: ~pms | Attempts: ~p", [U_HighestFitness, U_CycleAcc, U_TimeAcc, U_Attempt])),
-					terminate_phenotype(S#state.cx_pid,S#state.spids,S#state.npids,S#state.apids,S#state.scape_pids,S#state.cpp_pids,S#state.cep_pids,S#state.substrate_pid),
-					%qlog:agent(self(), io_lib:format("Agent terminating | Reason: training_complete", [])),
-					%io:format("Agent:~p terminating. Genotype has been backed up.~n Fitness:~p~n TotEvaluations:~p~n TotCycles:~p~n TimeAcc:~p~n",[self(),U_HighestFitness,U_EvalAcc,U_CycleAcc,U_TimeAcc]),
-					case GoalReachedFlag of
-						true ->
-							gen_server:cast(S#state.pm_pid,{S#state.agent_id,goal_reached});
-						_ ->
-							ok
-					end,
-					gen_server:cast(S#state.pm_pid,{S#state.agent_id,terminated,U_HighestFitness});
-				false -> %Continue training
-					TuningSelectionFunction=S#state.tuning_selection_f,
-					PerturbationRange = S#state.perturbation_range,
-					AnnealingParameter = S#state.annealing_parameter,
-					ChosenNIdPs=tuning_selection:TuningSelectionFunction(S#state.nids,S#state.generation,PerturbationRange,AnnealingParameter),
-					%qlog:l1msg(self(), io_lib:format("Weight perturb | Attempt: ~p | Perturbing neurons: ~p | Spreads: ~p", [U_Attempt, length(ChosenNIdPs), [Spread || {_NId, Spread} <- ChosenNIdPs]])),
-					%qlog:training(self(), io_lib:format("Weight perturbation | Attempt: ~p | Neurons: ~p | Spreads: ~p", [U_Attempt, length(ChosenNIdPs), [Spread || {_NId, Spread} <- ChosenNIdPs]])),
-					[ets:lookup_element(IdsNPIds,NId,2) ! {self(),weight_perturb,Spread} || {NId,Spread} <- ChosenNIdPs],
-					%io:format("ChosenNPIds:~p~n",[ChosenNIdPs]),
-					put(perturbed,ChosenNIdPs),
-					%qlog:l2msg(self(), io_lib:format("ExoSelf -> Cortex | MSG: {~p, reactivate} | Attempt: ~p", [self(), U_Attempt])),
-					Cx_PId ! {self(),reactivate},
-					U_S =S#state{
-						cycle_acc=U_CycleAcc,
-						time_acc=U_TimeAcc,
-						eval_acc=U_EvalAcc,
-						attempt=U_Attempt,
-						highest_fitness=U_HighestFitness
-					},
-					exoself:loop(U_S,gt)
+			case PortPid of
+				undefined ->
+					%% Fallback to CPU
+					receive
+						{Cx_PId,evaluation_completed,Fitness,Cycles,Time,GoalReachedFlag}->
+							handle_eval_completed(S, Fitness, Cycles, Time, GoalReachedFlag)
+					end;
+				_ ->
+					%% Async spec building
+					Self = self(),
+					spawn(fun() -> build_and_send_spec(S, PortPid, Self) end),
+					%% Wait for result or retry
+					receive
+						{gpu_result, ok, Fitness, Cycles, Time, Goal} ->
+							handle_eval_completed(S#state{retry_count = 0}, Fitness, Cycles, Time, Goal);
+						{gpu_result, error, Fitness, Cycles, Time, Goal} ->
+							handle_eval_completed(S#state{retry_count = 0}, Fitness, Cycles, Time, Goal);
+						{retry, _SpecId} ->
+							case S#state.retry_count < 3 of
+								true ->
+									NewRetryCount = S#state.retry_count + 1,
+									qlog:agent(self(), io_lib:format("GPU_RETRY | attempt=~p/~p", [NewRetryCount, 3])),
+									timer:sleep(100),
+									loop(S#state{retry_count = NewRetryCount}, gt);
+								false ->
+									qlog:agent(self(), io_lib:format("GPU_RETRY_FAILED | max retries exceeded, penalty fitness", [])),
+									handle_eval_completed(S#state{retry_count = 0}, -1000, 0, 0, false)
+							end
+					after config:gpu_request_timeout() ->
+						qlog:agent(self(), io_lib:format("GPU_TIMEOUT | timeout after ~pms", [config:gpu_request_timeout()])),
+						handle_eval_completed(S#state{retry_count = 0}, -1000, 0, 0, false)
+					end
+			end;
+		false ->
+			%% CPU path: wait for cortex evaluation_completed message
+			receive
+				{Cx_PId,evaluation_completed,Fitness,Cycles,Time,GoalReachedFlag}->
+					handle_eval_completed(S, Fitness, Cycles, Time, GoalReachedFlag)
 			end
-		%after 10000 ->
-		%	io:format("exoself:~p stuck.~n",[S#state.agent_id])
 	end;
+
 loop(S,benchmark)->
 	receive
 		{Cx_PId,evaluation_completed,Fitness,Cycles,Time,GoalReachedFlag}->
@@ -268,26 +249,74 @@ loop(S,live_trading)->
 			io:format("Live trading complete, agent:~p terminating. Fitness:~p~n TotCycles:~p~n TimeAcc:~p Goal:~p~n",[self(),Fitness,Cycles,Time,GoalReachedFlag]),
 			S#state.pm_pid ! {self(),live_trading_complete,S#state.specie_id,Fitness,Cycles,Time}
 		end.
-%The exoself process' main loop awaits from its cortex proccess the evoluation_completed message. Once the message is received, based on the fitness achieved, exoself decides whether to continue tunning the weights or terminate the system. Exoself tries to improve the fitness by perturbing/tuning the weights of its neurons, after each tuning session, the Neural Network based system performs another evaluation by interacting with the scape until completion (the NN solves a problem, or dies within the scape or...). The order of events is important: When evaluation_completed message is received, the function first checks whether the newly achieved fitness is higher than the highest fitness achieved so far. If it is not, the function sends the neurons a message to restore their weights to previous state, during which it last acehived the highest fitness instead of their current state which yielded the current lower fitness score. If on the other hand the new fitness is higher than the previously highest achieved fitness, then the function tells the neurons to backup their current weights, as these weights represent the NN's best, most fit form yet. Exoself then tells all the neurons to prepare for a reset by sending each neuron the {self(),reset_prep} message. Since the NN can have recursive connections, and the manner in which initial recursive messages are sent, it is important for each neuron to flush their buffers to be reset into an initial fresh state, which is achieved after the neurons receive the reset_prep message. The function then sends the reset message to the neurons, which returns them into their main loop. Finally, the function checks whether exoself has already tried to improve the NN's fitness a maximum S#state.max_attempts number of times. If that is the case, the exoself process backs up the updated NN (the updated, tuned weights) to database using the backup_genotype/2 function, prints to screen that it is terminating, and sends to the population_monitor the acumulated statistics (highest fitness, evaluation count, cycle count...). On the other hand, if the exoself is not yet done tuning the neural weights, it has not yet reached its ending condition, it uses a tuning_selection_function to compose a list of tuples: [{NId,Spread}...] of neuron ids and the perturbation spread values, where the spread is the range from which the perturbation is randomly chosen. The spread itself is based on the age of the slected neuron, using the annealing_factor value, which when set to 1 implies that there is no annealing, and when set to a value less than 1, decreases the Spread. Once this list of elements is composed, the exoself sends each of the neurons a message to perturb their synaptic weights using the Spread value. The exoself then reactivates the cortex, and drops back into its main loop.
 
-%% TEMPORARY: bypass actual cortex & simulation, log and send a fake evaluation
-temporary_bypass_cortex(S = #state{}) ->
-	%% simple summary
-	fx:log(io_lib:format("TEMP_BYPASS SUMMARY | Agent: ~p | Gen: ~p | Specie: ~p | #Sensors: ~p | #Neurons: ~p | #Actuators: ~p | CPPs: ~p | CEPs: ~p | SubstratePid: ~p~n",
-		[S#state.agent_id, S#state.generation, S#state.specie_id,
-		 length(S#state.spids), length(S#state.npids), length(S#state.apids),
-		 S#state.cpp_pids, S#state.cep_pids, S#state.substrate_pid])),
-	%% optional detailed line (keeps it visible for debugging)
-	fx:log(io_lib:format("TEMP_BYPASS DETAILS | spids: ~p~n npids: ~p~n apids: ~p~n scapes: ~p~n",
-		[S#state.spids, S#state.npids, S#state.apids, S#state.scape_pids])),
-	%% send a fake evaluation_completed message back to this process.
-	%% Format matches existing loop patterns: {Cx_PId, evaluation_completed, Fitness, Cycles, Time, GoalReachedFlag}
-	%% Use self() as the "Cx_PId" so it will match the loop's pattern
-	Fitness = 99 + random:uniform(301),
-	Cycles = 10 + random:uniform(90),
-	Time = 50 + random:uniform(450),
-	self() ! {self(), evaluation_completed, Fitness, Cycles, Time, true},
-	ok.
+%% Helper: shared tuning / backup / perturbation logic used by both CPU and GPU paths.
+handle_eval_completed(S, Fitness, Cycles, Time, GoalReachedFlag) ->
+	qlog:benchmarker(S#state.agent_id, io_lib:format("TRAIN_EVAL | attempt=~p | fitness=~p | cycles=~p | time=~p", [S#state.attempt,Fitness,Cycles,Time])),
+	IdsNPIds = S#state.idsNpids,
+	{U_HighestFitness,U_Attempt}=case Fitness > S#state.highest_fitness of
+		true ->
+			[NPId ! {self(),weight_backup} || NPId <- S#state.npids],
+			{Fitness,0};
+		false ->
+			Perturbed_NIdPs = case get(perturbed) of
+				undefined -> [];
+				PNIdPs when is_list(PNIdPs) -> PNIdPs;
+				_ -> []
+			end,
+			[ets:lookup_element(IdsNPIds,NId,2) ! {self(),weight_restore} || {NId,_Spread} <- Perturbed_NIdPs],
+			{S#state.highest_fitness,S#state.attempt+1}
+	end,
+	[PId ! {self(), reset_prep} || PId <- S#state.npids],
+	gather_acks(length(S#state.npids)),
+	[PId ! {self(), reset} || PId <- S#state.npids],
+	case S#state.substrate_pid of
+		undefined ->
+			ok;
+		Substrate_PId ->
+			Substrate_PId ! {self(),reset_substrate},
+			receive
+				{Substrate_PId,ready}->
+					ok
+			end
+	end,
+	U_CycleAcc = S#state.cycle_acc+Cycles,
+	U_TimeAcc = S#state.time_acc+Time,
+	U_EvalAcc = S#state.eval_acc+1,
+	gen_server:cast(S#state.pm_pid,{self(),evaluations,S#state.specie_id,1,Cycles,Time}),
+	case (U_Attempt >= S#state.max_attempts) or (GoalReachedFlag == true) of
+		true ->	%End training
+			A=genotype:dirty_read({agent,S#state.agent_id}),
+			genotype:write(A#agent{fitness=U_HighestFitness}),
+			backup_genotype(S#state.idsNpids,S#state.npids),
+			terminate_phenotype(S#state.cx_pid,S#state.spids,S#state.npids,S#state.apids,S#state.scape_pids,S#state.cpp_pids,S#state.cep_pids,S#state.substrate_pid),
+			case GoalReachedFlag of
+				true ->
+					gen_server:cast(S#state.pm_pid,{S#state.agent_id,goal_reached});
+				_ ->
+					ok
+			end,
+			gen_server:cast(S#state.pm_pid,{S#state.agent_id,terminated,U_HighestFitness});
+		false -> %Continue training
+			TuningSelectionFunction=S#state.tuning_selection_f,
+			PerturbationRange = S#state.perturbation_range,
+			AnnealingParameter = S#state.annealing_parameter,
+			ChosenNIdPs=tuning_selection:TuningSelectionFunction(S#state.nids,S#state.generation,PerturbationRange,AnnealingParameter),
+			%qlog:benchmarker(S#state.agent_id, io_lib:format("DEBUG_GPU_PERTURB | Perturbing weights | neuron_count=~p | attempt=~p", [length(ChosenNIdPs), U_Attempt])),
+			[ets:lookup_element(IdsNPIds,NId,2) ! {self(),weight_perturb,Spread} || {NId,Spread} <- ChosenNIdPs],
+			put(perturbed,ChosenNIdPs),
+			Cx_PId = S#state.cx_pid,
+			Cx_PId ! {self(),reactivate},
+			U_S =S#state{
+				cycle_acc=U_CycleAcc,
+				time_acc=U_TimeAcc,
+				eval_acc=U_EvalAcc,
+				attempt=U_Attempt,
+				highest_fitness=U_HighestFitness
+			},
+			exoself:loop(U_S,gt)
+	end.
+%The exoself process' main loop awaits from its cortex proccess the evoluation_completed message. Once the message is received, based on the fitness achieved, exoself decides whether to continue tunning the weights or terminate the system. Exoself tries to improve the fitness by perturbing/tuning the weights of its neurons, after each tuning session, the Neural Network based system performs another evaluation by interacting with the scape until completion (the NN solves a problem, or dies within the scape or...). The order of events is important: When evaluation_completed message is received, the function first checks whether the newly achieved fitness is higher than the highest fitness achieved so far. If it is not, the function sends the neurons a message to restore their weights to previous state, during which it last acehived the highest fitness instead of their current state which yielded the current lower fitness score. If on the other hand the new fitness is higher than the previously highest achieved fitness, then the function tells the neurons to backup their current weights, as these weights represent the NN's best, most fit form yet. Exoself then tells all the neurons to prepare for a reset by sending each neuron the {self(),reset_prep} message. Since the NN can have recursive connections, and the manner in which initial recursive messages are sent, it is important for each neuron to flush their buffers to be reset into an initial fresh state, which is achieved after the neurons receive the reset_prep message. The function then sends the reset message to the neurons, which returns them into their main loop. Finally, the function checks whether exoself has already tried to improve the NN's fitness a maximum S#state.max_attempts number of times. If that is the case, the exoself process backs up the updated NN (the updated, tuned weights) to database using the backup_genotype/2 function, prints to screen that it is terminating, and sends to the population_monitor the acumulated statistics (highest fitness, evaluation count, cycle count...). On the other hand, if the exoself is not yet done tuning the neural weights, it has not yet reached its ending condition, it uses a tuning_selection_function to compose a list of tuples: [{NId,Spread}...] of neuron ids and the perturbation spread values, where the spread is the range from which the perturbation is randomly chosen. The spread itself is based on the age of the slected neuron, using the annealing_factor value, which when set to 1 implies that there is no annealing, and when set to a value less than 1, decreases the Spread. Once this list of elements is composed, the exoself sends each of the neurons a message to perturb their synaptic weights using the Spread value. The exoself then reactivates the cortex, and drops back into its main loop.
 
 spawn_CerebralUnits(IdsNPIds,CerebralUnitType,[Id|Ids])-> 
 	%qlog:spawn_debug(self(), io_lib:format("Spawning ~p | Id: ~p", [CerebralUnitType, Id])),
@@ -509,6 +538,21 @@ backup_genotype(IdsNPIds,NPIds)->
 		Acc.
 %The backup_genotype/2 uses get_backup/2 to contact all the neurons in its NN and request for the neuron's Ids and their Input_IdPs. Once the updated Input_IdPs from all the neurons have been accumulated, they are passed through the update_genotype/2 function to produce updated neurons, and write them to database.
 
+backup_genotype_current(IdsNPIds,NPIds)->
+	Neuron_IdsNWeights = get_current_weights(NPIds,[]),
+	update_genotype(IdsNPIds,Neuron_IdsNWeights),
+	io:format("Finished updating genotype (current weights)~n").
+
+	get_current_weights([NPId|NPIds],Acc)->
+		NPId ! {self(),get_current_weights},
+		receive
+			{NPId,NId,SWeightTuples,MWeightTuples}->
+				get_current_weights(NPIds,[{NId,SWeightTuples,MWeightTuples}|Acc])
+		end;
+	get_current_weights([],Acc)->
+		Acc.
+%The backup_genotype_current/2 uses get_current_weights/2 to contact all the neurons in its NN and request for the neuron's Ids and their CURRENT (perturbed) Input_IdPs. This is used by GPU mode to extract the current perturbed weights before GPU evaluation, ensuring the GPU evaluates the same weights the neurons are holding in memory.
+
 	update_genotype(IdsNPIds,[{N_Id,SI_PIdPs,MI_PIdPs}|WeightPs])->
 		N = genotype:dirty_read({neuron,N_Id}),
 		Updated_SI_IdPs = convert_PIdPs2IdPs(IdsNPIds,SI_PIdPs,[]),
@@ -550,7 +594,49 @@ gather_acks(PId_Index)->
 	receive
 		{_From,ready}->
 			gather_acks(PId_Index-1)
-		after 100000 ->
-			io:format("******** Not all acks received:~p~n",[PId_Index])
+	after 100000 ->
+		io:format("******** Not all acks received:~p~n",[PId_Index])
 	end.
 %gather_acks/1 ensures that the X number of {From,ready} messages are sent to it, before it returns with done. X is set by the caller of the function.
+
+%% @private Build spec asynchronously and send to Python
+build_and_send_spec(S, PortPid, CallbackPid) ->
+	try
+		AgentId = S#state.agent_id,
+		Attempt = S#state.attempt,
+		%% Build spec
+		Spec = gpu_spec_builder:build_agent_spec(AgentId),
+		%% Generate spec ID
+		SpecId = {AgentId, erlang:timestamp(), Attempt, erlang:unique_integer([monotonic, positive])},
+		%% Log batching/topology info for GPU run (single agent per send)
+		SubMap = maps:get(substrate, Spec),
+		Densities = maps:get(densities, SubMap, []),
+		Linkform = maps:get(linkform, SubMap, undefined),
+		TuningMap = maps:get(tuning, Spec, #{}),
+		MaxAttempts = maps:get(max_attempts, TuningMap, undefined),
+		qlog:gpu_batch(io_lib:format("GPU_BATCH | agent=~p opmode=~p attempt=~p batch_size=1 densities=~0p linkform=~p max_attempts=~p", [AgentId, S#state.opmode, Attempt, Densities, Linkform, MaxAttempts])),
+		%% Persist spec
+			case gpu_spec_storage:persist_spec(SpecId, Spec) of
+			ok ->
+				SpecIdString = gpu_spec_storage:spec_id_to_string(SpecId),
+				%% Register with result receiver and send spec ID to Python
+				gpu_port:register_pending(SpecIdString, AgentId, CallbackPid),
+				gpu_port:send_spec_id(PortPid, SpecId, AgentId),
+				qlog:gpu_timing(io_lib:format("EXOSELF | spec built and sent agent_id=~p spec_id=~s", [AgentId, SpecIdString]));
+			Error ->
+				qlog:agent(self(), io_lib:format("GPU_SPEC_BUILD_FAILED | agent_id=~p error=~p", [AgentId, Error])),
+				CallbackPid ! {gpu_result, error, -1000, 0, 0, false}
+		end
+	catch
+		Class:Reason:Stack ->
+			qlog:agent(self(), io_lib:format("GPU_SPEC_BUILD_CRASH | agent_id=~p error=~p:~p stack=~p", [S#state.agent_id, Class, Reason, Stack])),
+			CallbackPid ! {gpu_result, error, -1000, 0, 0, false}
+	end.
+
+%% @private Check if error is retryable (transient failure)
+is_retryable_error(ErrorMsg) when is_list(ErrorMsg) ->
+	ErrorLower = string:lowercase(ErrorMsg),
+	RetryablePatterns = ["timeout", "connection", "pipe", "broken", "memory", "temporary", "busy", "resource"],
+	lists:any(fun(Pattern) -> string:str(ErrorLower, Pattern) > 0 end, RetryablePatterns);
+is_retryable_error(_ErrorMsg) ->
+	false.

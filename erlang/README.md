@@ -1,7 +1,23 @@
+Revert 
+- Exoself
+- Substrate
+- Population Monitor
+
+
+
 ```bash
-cd /Users/qendrim/Documents/OSXcode/HyperNeat_Test1/hyperneat_mps3/erlang
+cd /Users/qendrim/Documents/OSXcode/HyperNeat_Test1/hyperneat_mps3
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cd erlang
 make all
 make shell
+erl -pa ebin
+```
+
+```bash
+deactivate
 ```
 
 # Build once
@@ -26,7 +42,7 @@ erl -pa ebin
 # Inside container:
 make:all().
 make:all([load]).
-fx:clear_log().
+qlog:delete_all().
 mnesia:create_schema([node()]).
 mnesia:start().
 fx:init().
@@ -34,6 +50,12 @@ fx:start().
 polis:create().
 polis:start().
 polis:sync().
+gpu_spec_storage:init().
+   case whereis(gpu_port) of
+       undefined -> ok;
+       Pid -> exit(Pid, kill), timer:sleep(100)
+   end.
+gpu_port:start().
 benchmarker:start(sliding_window_5).
 ```
 ## Reseting Mnesia

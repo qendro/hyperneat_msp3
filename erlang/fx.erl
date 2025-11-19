@@ -353,6 +353,8 @@ sim(ExoSelf,S,A)->
 					case update_state(S) of
 						sim_over ->
 							Total_Profit = A#account.balance + A#account.unrealized_PL,
+							% DEBUG_DELETE: Log final P&L breakdown
+							fx:log(io_lib:format("DEBUG_DELETE ERL_FINAL_PNL balance=~p unrealized=~p total=~p", [A#account.balance, A#account.unrealized_PL, Total_Profit])),
 							From ! {self(),Total_Profit,1},
 							%io:format("Sim Over:~p~n",[Total_Profit]),
 							%io:format("******************************FINISHED PROCESSING TRADE SIGNAL******************************~n"),
@@ -454,6 +456,8 @@ update_account(S,A)->
 			Percentage_Change = (Change/Entry)*100,
 			Profit = Position*Change*Units,
 			Unrealized_PL = Profit,
+			% DEBUG_DELETE: Log unrealized P&L calculation
+			fx:log(io_lib:format("DEBUG_DELETE ERL_UPDATE_ACCOUNT close=~p entry=~p position=~p units=~p change=~p profit=~p", [Close, Entry, Position, Units, Change, Profit])),
 			Net_Asset_Value = Balance + Unrealized_PL,
 			U_O = O#order{current=Close,change=Change,percentage_change=Percentage_Change,profit=Profit},
 			U_A = A#account{unrealized_PL=Unrealized_PL,net_asset_value=Net_Asset_Value,order=U_O},
@@ -532,6 +536,8 @@ open_order(S,A,Action)->
 	PChange = (Change/Entry)*100,
 	Profit=Action*Change*Units,
 	Unrealized_PL = Profit,
+	% DEBUG_DELETE: Log order opening
+	fx:log(io_lib:format("DEBUG_DELETE ERL_OPEN_ORDER quote=~p entry=~p action=~p units=~p change=~p profit=~p", [Quote, Entry, Action, Units, Change, Profit])),
 	New_Order = #order{pair=TableName,position=Action,entry=Entry,current=Quote,units=Units,change=Change,percentage_change=PChange,profit=Profit},
 	A#account{unrealized_PL = Unrealized_PL,order=New_Order}.
 

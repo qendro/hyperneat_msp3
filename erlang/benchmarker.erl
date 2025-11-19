@@ -37,6 +37,7 @@ start(Id)->
 		started={date(),time()},
 		interruptions=[]
 	},
+	qlog:benchmarker(Id, io_lib:format("EXPERIMENT_START | op_mode=~p | population_id=~p | tot_runs=~p",[PMP#pmp.op_mode, PMP#pmp.population_id, E#experiment.tot_runs])),
 	%io:format("Initial constraints: ~p~n", [E#experiment.init_constraints]), %qq
     %io:format("Experiment record: ~p~n", [E]), %qq
 	fx:log("Time:~p, RunIndex:~p, tot_runs:0 - Starting~n",[{date(),time()},E#experiment.tot_runs]),
@@ -83,7 +84,9 @@ loop(E,P_Id)->
 						completed = {date(),time()},
 						progress_flag = completed
 					},
+					qlog:benchmarker(E#experiment.id, io_lib:format("TRAINING_COMPLETE | population_id=~p | runs=~p",[P_Id, U_RunIndex-1])),
 					genotype:write(U_E),
+					qlog:benchmarker(E#experiment.id, io_lib:format("EXPERIMENT_COMPLETE | final_runs=~p",[U_E#experiment.run_index-1])),
 					report(U_E#experiment.id,"report"),
 					fx:log("Time:~p, RunIndex:~p, tot_runs:~p - Completed~n",[{date(),time()},U_RunIndex,E#experiment.tot_runs]),
 					checkpoint_and_exit();

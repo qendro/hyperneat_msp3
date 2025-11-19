@@ -16,7 +16,16 @@ competition(ProperlySorted_AgentSummaries,NeuralEnergyCost,PopulationLimit)->
 	{_TopFitnessList,_TopTotNs,TopAgent_Ids} = lists:unzip3(TopAgentSummaries),
 	io:format("NeuralEnergyCost:~p~n",[NeuralEnergyCost]),
 
-	{AlotmentsP,NextGenSize_Estimate} = calculate_alotments(Valid_AgentSummaries,NeuralEnergyCost,[],0),
+	%% Guard against division by zero when NeuralEnergyCost is 0.0
+	%% This can happen in very small tests or degenerate populations.
+	SafeNeuralEnergyCost =
+		case NeuralEnergyCost of
+			0 -> 1.0;
+			0.0 -> 1.0;
+			_ -> NeuralEnergyCost
+		end,
+
+	{AlotmentsP,NextGenSize_Estimate} = calculate_alotments(Valid_AgentSummaries,SafeNeuralEnergyCost,[],0),
 	Normalizer = NextGenSize_Estimate/PopulationLimit,
 	io:format("Population size normalizer:~p~n",[Normalizer]),
 	NewGenAgent_Ids = gather_survivors(AlotmentsP,Normalizer,[]),

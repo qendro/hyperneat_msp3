@@ -24,7 +24,7 @@ market_props_start() -> 800.                 % Options: 1-N (market analysis sta
 market_props_end() -> 200.                   % Options: market_props_start+1 to N (market analysis end)
 
 %% === Sensor Configuration - Standard Forex Trader ===
-pli_resolutions() -> [20].                   % Options: [5], [10], [20], [5,10], [10,20], [5,10,20], etc.
+pli_resolutions() -> [50].                   % Options: [5], [10], [20], [5,10], [10,20], [5,10,20], etc.
 pci_horizontal_resolutions() -> [90].        % Options: [10], [20], [50], [10,20], [20,50], etc.
 pci_vertical_resolutions() -> [20].          % Options: [10], [15], [20], [10,15], [15,20], etc.
 
@@ -35,10 +35,11 @@ pci_1m_vertical_resolutions() -> [10,15].    % Options: [5], [10], [15], [5,10],
 internal_sensor_dimensions() -> 3.           % Options: 1-10 (trading state dimensions: position, profit, time)
 
 %% === Evolution Parameters ===
-specie_size_limit() -> 2.                    % Options: 1-100 (max agents per species)
-init_specie_size() -> 2.                     % Options: 1-50 (initial agents per species)
-evaluations_limit() -> 10.                  % Options: 10-100000 (max evaluations per run)
-generation_limit() -> 7.                     % Options: 1-1000 (max generations per run)
+%% DEBUG_DELETE_CONFIG: reduced population and run length for small GPU/Erlang parity test
+specie_size_limit() -> 5.                    % Options: 1-100 (max agents per species)
+init_specie_size() -> 5.                     % Options: 1-50 (initial agents per species)
+evaluations_limit() -> 1.                    % Options: 10-100000 (max evaluations per run)
+generation_limit() -> 1.                     % Options: 1-1000 (max generations per run)
 survival_percentage() -> 0.5.                % Options: 0.1-0.9 (percentage of agents that survive)
 tot_runs() -> 1.                             % Options: 1-100 (number of benchmark runs)
 
@@ -63,6 +64,11 @@ connection_architecture() -> recurrent.    % Options: feedforward, recurrent
 %% === Additional Neural Network Parameters ===
 substrate_plasticities() -> [none].          % Options: none, hebbian, ojas, iterative, abcn
 substrate_linkforms() -> [l2l_feedforward].  % Options: l2l_feedforward, jordan_recurrent, fully_connected
+
+%% === Substrate Parameters ===
+substrate_depth() -> 3.                      % Options: 0-10 (number of hidden layers in substrate, 0=no hidden, 1=single hidden layer)
+substrate_density() -> 20.                    % Options: 1-20 (density for dimensions beyond the first two, typical: 3-10)
+substrate_second_dimension() -> 1.           % Options: 1-10 (density for the second dimension in substrate, typically 1)
 neural_aggregation_functions() -> [dot_product]. % Options: dot_product, mult_product, diff
 tuning_selection_functions() -> [dynamic_random]. % Options: all, all_random, recent, recent_random, lastgen, lastgen_random
 heredity_types() -> [darwinian].             % Options: darwinian, lamarckian
@@ -98,5 +104,8 @@ send_to_gpu() -> true.                      % Options: true, false (temporary GP
 %% === Python Configuration ===
 python_executable() -> "../../.venv/bin/python3".  % Options: path to Python 3 executable (use venv for GPU dependencies)
 
+%% === GPU Configuration ===
+gpu_request_timeout() -> 120000. % Timeout (ms) to wait for GPU eval before penalizing
+gpu_max_queue_size() -> 20.    % Max queue size for backpressure flow control (gpu_port)
 %% === Fitness Configuration ===
 fitness_offset() -> 300.0.                        % Options: any positive number (offset added to all fitness values to ensure positive)

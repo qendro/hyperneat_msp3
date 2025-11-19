@@ -77,6 +77,7 @@ init(S) ->
 	register(monitor,self()),
 	Population_Id = S#state.population_id,
 	OpMode = S#state.op_mode,
+	qlog:benchmarker(Population_Id,io_lib:format("POP_MONITOR_INIT | op_mode=~p | population_id=~p",[OpMode,Population_Id])),
 	io:format("******** Population monitor started with parameters:~p~n",[S]),
 	Agent_Ids = extract_AgentIds(Population_Id,all),
 	ActiveAgent_IdPs = summon_agents(OpMode,Agent_Ids),
@@ -130,7 +131,7 @@ handle_cast({Agent_Id,terminated,Fitness},S) when S#state.evolutionary_algorithm
 	OpTag = S#state.op_tag,
 	OpMode = S#state.op_mode,
 	AgentsLeft = S#state.agents_left,
-		case (AgentsLeft-1) =< 0 of
+			case (AgentsLeft-1) =< 0 of
 		true ->
 			qlog:generation_boundary(Population_Id, S#state.pop_gen, "END"),
 			qlog:evolution_milestone("GENERATION_COMPLETE", lists:flatten(io_lib:format("Gen ~p completed with ~p agents", [S#state.pop_gen, S#state.tot_agents]))),
@@ -280,13 +281,14 @@ handle_cast({From,evaluations,Specie_Id,AEA,AgentCycleAcc,AgentTimeAcc},S)->
 	U_TotEvaluations = S#state.tot_evaluations + AgentEvalAcc,
 	SEval_Acc=get({evaluations,Specie_Id}),
 	put({evaluations,Specie_Id},SEval_Acc+AgentEvalAcc),
+	io:format("Eval_Acc:~p~n",[Eval_Acc]),
 	case Eval_Acc rem S#state.step_size of
 		0 ->
 			io:format("Evaluations/Step:~p~n",[Eval_Acc]);
 		_ ->
 			done
 	end,
-	U_S=case U_EvalAcc >= S#state.step_size of
+	U_S=case U_EvalAcc >= S#state.step_size of 
 		true ->
 			gather_STATS(S#state.population_id,U_EvalAcc,S#state.op_mode),
 			Population_Id = S#state.population_id,
@@ -296,6 +298,7 @@ handle_cast({From,evaluations,Specie_Id,AEA,AgentCycleAcc,AgentTimeAcc},S)->
 			io:format("Tot Evaluations:~p~n",[TotEvaluations]),
 			S#state{eval_acc=0, cycle_acc=0, time_acc=0, tot_evaluations=U_TotEvaluations};
 		false ->
+			io:format("Eval_Acc:~p~n",[U_EvalAcc]),
 			S#state{eval_acc=U_EvalAcc,cycle_acc=U_CycleAcc,time_acc=U_TimeAcc,tot_evaluations=U_TotEvaluations}
 	end,
 	{noreply,U_S};
@@ -401,18 +404,14 @@ extract_SpecieAgentIds(Specie_Id)->
 %extract_SpecieAgentIds/1 returns a list of agent ids to the caller.
 
 summon_agents(OpMode,Agent_Ids)->
-	case config:send_to_gpu() of
-		true ->
-			lists:reverse(gpu_agents:start_agents(self(), Agent_Ids, [{op_mode, OpMode}]));
-		false ->
-			summon_agents_cpu(OpMode, Agent_Ids, [])
-	end.
-
-summon_agents_cpu(OpMode,[Agent_Id|Agent_Ids],Acc)->
-	%	io:format("Agent_Id:~p~n",[Agent_Id]),
+	io:format("Summoning agents:~p with OpMode:~p~n",[Agent_Ids,OpMode]),
+	qlog:benchmarker(self(),io_lib:format("SUMMONING_AGENTS | op_mode=~p | agent_ids=~p",[OpMode,Agent_Ids])),
+	summon_agents(OpMode,Agent_Ids,[]).
+summon_agents(OpMode,[Agent_Id|Agent_Ids],Acc)->
+%	io:format("Agent_Id:~p~n",[Agent_Id]),
 	Agent_PId = exoself:start(Agent_Id,self()),
-	summon_agents_cpu(OpMode,Agent_Ids,[{Agent_Id,Agent_PId}|Acc]);
-summon_agents_cpu(_OpMode,[],Acc)->
+	summon_agents(OpMode,Agent_Ids,[{Agent_Id,Agent_PId}|Acc]);
+summon_agents(_OpMode,[],Acc)->
 	%fx:log(io_lib:format("_OpMode:~p, Acc:~p~n",[_OpMode,Acc])),
 	Acc.
 %The summon_agents/2 and summon_agents/3 spawns all the agents in the Agent_ids list, and returns to the caller a list of tuples as follows: [{Agent_Id,Agent_PId}...].
@@ -714,9 +713,12 @@ gather_STATS(Population_Id,EvaluationsAcc,OpMode)->
 			void ->
 				0;
 			_ ->
+				% Log that we are entering a benchmark evaluation for the current top agent
+				qlog:benchmarker(S#specie.id,io_lib:format("BENCHMARK_START | top_agent=~p", [TopAgent_Id])),
 				Agent_PId=exoself:start(TopAgent_Id,self(),benchmark),
 				receive
 					{Agent_PId,benchmark_complete,Specie_Id,Fitness,Cycles,Time}->
+						qlog:benchmarker(Specie_Id,io_lib:format("BENCHMARK_COMPLETE | fitness=~p | cycles=~p | time=~p", [Fitness, Cycles, Time])),
 						genotype:print(TopAgent_Id),
 						Fitness
 					%Msg ->

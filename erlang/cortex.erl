@@ -12,19 +12,23 @@ prep(ExoSelf_PId) ->
 	random:seed(V1,V2,V3),
 	receive 
 		{ExoSelf_PId,Id,SPIds,NPIds,APIds} ->
+			fx:log("recieved inital syncmessage ExoSelf_PId: ~p, Id: ~p, SPIds: ~p, APIds: ~p~n", [ExoSelf_PId, Id, SPIds, APIds]),
 			%fx:log(io_lib:format("Cortex ~p started~n",[Id])),
 			%fx:log(io_lib:format("ExoSelf_PId: ~p, Id: ~p, SPIds: ~p, NPIds: ~p, APIds: ~p~n",[ExoSelf_PId,Id,SPIds,NPIds,APIds])),
 			put(start_time,now()),
 			%qlog:l2msg(ExoSelf_PId, io_lib:format("Cortex -> Sensors | MSG: {~p, sync} | Cycle: ~p | Sensors: ~p", [self(), 1, length(SPIds)])),
 			[SPId ! {self(),sync} || SPId <- SPIds],
+			fx:log("entering loop with Id: ~p, ExoSelf_PId: ~p, SPIds: ~p, APIds: ~p, NPIds: ~p~n", [Id, ExoSelf_PId, SPIds, APIds, NPIds]),
 			loop(Id,ExoSelf_PId,SPIds,{APIds,APIds},NPIds,1,0,0,active)
 	end.
 %The gen/2 function spawns the cortex element, which immediately starts to wait for a the state message from the same process that spawned it, exoself. The initial state message contains the sensor, actuator, and neuron PId lists. The message also specifies how many total Sense-Think-Act cycles the Cortex should execute before terminating the NN system. Once we implement the learning algorithm, the termination criteria will depend on the fitness of the NN, or some other useful property
 
 loop(Id,ExoSelf_PId,SPIds,{[APId|APIds],MAPIds},NPIds,CycleAcc,FitnessAcc,EFAcc,active) ->
 	%fx:log(io_lib:format("Cortex:~p waiting for sync from ~p.~n",[Id,APId])),
+	fx:log("entered loop 1"),
 	receive 
 		{APId,sync,Fitness,EndFlag} ->%io:format("Fitness:~p~n",[Fitness]),
+			fx:log("recieved sync message ExoSelf_PId: ~p, Id: ~p, SPIds: ~p, APIds: ~p, Fitness: ~p, EndFlag: ~p~n", [ExoSelf_PId, Id, SPIds, APIds, Fitness, EndFlag]),
 			case Fitness == goal_reached of
 				true ->
 					put(goal_reached,true),
@@ -40,12 +44,14 @@ loop(Id,ExoSelf_PId,SPIds,{[APId|APIds],MAPIds},NPIds,CycleAcc,FitnessAcc,EFAcc,
 			[PId ! {self(),terminate} || PId <- NPIds]
 	end;
 loop(Id,ExoSelf_PId,SPIds,{[],MAPIds},NPIds,CycleAcc,FitnessAcc,EFAcc,active)->
+	fx:log("entered loop 2"),
 	case EFAcc > 0 of
 		true ->%Organism finished evaluation
 			%fx:log(io_lib:format("Cortex:~p evaluation completed with fitness ~p in ~p cycles.~n",[Id,FitnessAcc,CycleAcc])),
 			TimeDif=timer:now_diff(now(),get(start_time)),
 			%qlog:l2msg(ExoSelf_PId, io_lib:format("Cortex -> ExoSelf | MSG: {~p, evaluation_completed, ~p, ~p, ~pms, ~p}", [self(), FitnessAcc, CycleAcc, TimeDif, get(goal_reached)])),
 			ExoSelf_PId ! {self(),evaluation_completed,FitnessAcc,CycleAcc,TimeDif,get(goal_reached)},
+			fx:log("sending evaluation_completed message to ExoSelf_PId: ~p, Id: ~p, SPIds: ~p, MAPIds: ~p, NPIds: ~p~n", [ExoSelf_PId, Id, SPIds, MAPIds, NPIds]),
 			cortex:loop(Id,ExoSelf_PId,SPIds,{MAPIds,MAPIds},NPIds,CycleAcc,FitnessAcc,EFAcc,inactive);
 		false ->
 			%fx:log(io_lib:format("Cortex:~p completed cycle ~p with fitness ~p.~n",[Id,CycleAcc,FitnessAcc])),
@@ -54,14 +60,17 @@ loop(Id,ExoSelf_PId,SPIds,{[],MAPIds},NPIds,CycleAcc,FitnessAcc,EFAcc,active)->
 			cortex:loop(Id,ExoSelf_PId,SPIds,{MAPIds,MAPIds},NPIds,CycleAcc+1,FitnessAcc,EFAcc,active)
 	end;
 loop(Id,ExoSelf_PId,SPIds,{MAPIds,MAPIds},NPIds,_CycleAcc,_FitnessAcc,_EFAcc,inactive)->
+	fx:log("entered loop 3"),
 	%fx:log(io_lib:format("Cortex:~p is inactive, waiting for reactivation.~n",[Id])),
 	receive
 		{ExoSelf_PId,reactivate}->
+			fx:log("recieved reactivate message ExoSelf_PId: ~p, Id: ~p, SPIds: ~p, MAPIds: ~p, NPIds: ~p~n", [ExoSelf_PId, Id, SPIds, MAPIds, NPIds]),
 			put(start_time,now()),
 			%qlog:l2msg(ExoSelf_PId, io_lib:format("Cortex -> Sensors | MSG: {~p, sync} | Cycle: ~p | Sensors: ~p", [self(), 1, length(SPIds)])),
 			[SPId ! {self(),sync} || SPId <- SPIds],
-			cortex:loop(Id,ExoSelf_PId,SPIds,{MAPIds,MAPIds},NPIds,1,0,0,active); % loops 
+			cortex:loop(Id,ExoSelf_PId,SPIds,{MAPIds,MAPIds},NPIds,1,0,0,active);
 		{ExoSelf_PId,terminate}->
+			fx:log("recieved terminate message ExoSelf_PId: ~p, Id: ~p, SPIds: ~p, MAPIds: ~p, NPIds: ~p~n", [ExoSelf_PId, Id, SPIds, MAPIds, NPIds]),
 			%io:format("Cortex:~p is terminating.~n",[Id]),
 			ok
 	end.
