@@ -1,0 +1,13 @@
+Implemeted Python Batching implementation but did not test
+- Test
+- Clean up erlang
+
+Optimize python
+
+
+Optimize GPU agent to be not sequential
+Optimize build time so that each agent builds their own structure 
+
+Assess ability to send from multiple python processes to one external python port that runs the GPU
+
+    

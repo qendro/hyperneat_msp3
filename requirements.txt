@@ -1,0 +1,18 @@
+# HyperNEAT GPU Engine - Python Dependencies
+# Phase 1A: Apple MPS Support
+# Phase 1B+: CUDA Support
+
+# Core Dependencies
+torch>=2.0.0
+numpy>=1.24.0
+
+# Note: erlport is NOT needed - communication via ETF over stdin/stdout
+# The Python runtime communicates directly with Erlang via binary ETF protocol
+
+# Optional: Data handling
+dataclasses-json>=0.6.0
+
+# Development/Testing
+pytest>=7.4.0
+pytest-cov>=4.1.0
+
