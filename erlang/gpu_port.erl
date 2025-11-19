@@ -30,9 +30,23 @@ start() ->
 					end),
 					erlang:port_connect(Port, Pid),
 					qlog:gpu_timing(io_lib:format("GPU_PORT | transferred port control to ~p", [Pid])),
-					register(gpu_port, Pid),
-					qlog:gpu_timing(io_lib:format("GPU_PORT | registered: ~p", [Pid])),
-					{ok, Pid};
+					case catch register(gpu_port, Pid) of
+						true ->
+							qlog:gpu_timing(io_lib:format("GPU_PORT | registered: ~p", [Pid])),
+							{ok, Pid};
+						{'EXIT', {badarg, _}} ->
+							% Another gpu_port registered first; shut this one down and reuse existing
+							qlog:gpu_timing(io_lib:format("GPU_PORT | registration failed, already registered", [])),
+							catch erlang:port_close(Port),
+							Pid ! stop,
+							case whereis(gpu_port) of
+								undefined -> {error, already_registered};
+								Existing -> {ok, Existing}
+							end;
+						Other ->
+							qlog:gpu_timing(io_lib:format("GPU_PORT | unexpected register result: ~p", [Other])),
+							{ok, Pid}
+					end;
 				ExistingPid ->
 					{ok, ExistingPid}
 			end;

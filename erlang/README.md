@@ -51,10 +51,6 @@ polis:create().
 polis:start().
 polis:sync().
 gpu_spec_storage:init().
-   case whereis(gpu_port) of
-       undefined -> ok;
-       Pid -> exit(Pid, kill), timer:sleep(100)
-   end.
 gpu_port:start().
 benchmarker:start(sliding_window_5).
 ```
