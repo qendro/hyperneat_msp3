@@ -10,6 +10,7 @@ from pathlib import Path
 import time
 from collections import OrderedDict
 from functools import lru_cache
+import logging
 
 from spec_loader import AgentSpec, decode_etf
 
@@ -55,6 +56,7 @@ class SpecCache:
         Returns:
             AgentSpec if found, None otherwise
         """
+        logger = logging.getLogger('gpu_runtime')
         # Normalize spec_id (remove .erl if present)
         if spec_id.endswith('.erl'):
             spec_id = spec_id[:-4]
@@ -65,10 +67,12 @@ class SpecCache:
             spec = self.cache.pop(spec_id)
             self.cache[spec_id] = spec
             self.hit_count += 1
+            logger.info(f"SPEC_CACHE_HIT | spec_id={spec_id} size={len(self.cache)} hits={self.hit_count} misses={self.miss_count}")
             return spec
         
         # Cache miss - load from filesystem
         self.miss_count += 1
+        logger.info(f"SPEC_CACHE_MISS | spec_id={spec_id} size={len(self.cache)} hits={self.hit_count} misses={self.miss_count}")
         spec = self._load_from_filesystem(spec_id)
         
         if spec is not None:
@@ -87,6 +91,7 @@ class SpecCache:
         Returns:
             AgentSpec if found, None otherwise
         """
+        logger = logging.getLogger('gpu_runtime')
         # Ensure spec_id ends with .erl
         if not spec_id.endswith('.erl'):
             spec_id = spec_id + '.erl'
@@ -97,6 +102,7 @@ class SpecCache:
             return None
         
         try:
+            start = time.perf_counter()
             # Read ETF binary file
             with open(filepath, 'rb') as f:
                 etf_data = f.read()
@@ -108,11 +114,11 @@ class SpecCache:
             
             # Build AgentSpec
             spec = build_agent_spec(raw_spec)
+            load_ms = (time.perf_counter() - start) * 1000.0
+            logger.info(f"SPEC_LOAD | spec_id={spec_id} bytes={len(etf_data)} load_ms={load_ms:.1f}")
             return spec
         
         except Exception as e:
-            import logging
-            logger = logging.getLogger('gpu_runtime')
             logger.error(f"Failed to load spec {spec_id}: {e}", exc_info=True)
             return None
     
@@ -140,4 +146,3 @@ class SpecCache:
             'misses': self.miss_count,
             'hit_rate': hit_rate
         }
-

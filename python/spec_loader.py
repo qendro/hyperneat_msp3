@@ -595,9 +595,18 @@ def build_scape_config_from_spec(scape_data: dict) -> ScapeConfig:
         _PRICE_CACHE[cache_key] = prices
     
     # Validate timesteps match actual data length
+    # timesteps should equal start_index - end_index (from gpu_spec_builder.erl)
+    expected_timesteps = start_index - end_index
+    if timesteps != expected_timesteps:
+        raise ValueError(
+            f"Timesteps mismatch: scape_data.timesteps={timesteps}, "
+            f"but start_index - end_index = {expected_timesteps}. "
+            f"start_index={start_index}, end_index={end_index}"
+        )
+    
     if len(prices) != timesteps:
         raise ValueError(
-            f"Timesteps mismatch: expected {timesteps}, got {len(prices)} prices. "
+            f"Price data length mismatch: expected {timesteps} prices, got {len(prices)}. "
             f"start_index={start_index}, end_index={end_index}"
         )
     

@@ -16,6 +16,7 @@ from typing import List, Dict, Any, Optional
 from batched_executor import BatchedAgentExecutor
 from spec_loader import build_agent_spec, AgentSpec
 from spec_cache import SpecCache
+import config
 
 class Executor:
     """
@@ -31,8 +32,9 @@ class Executor:
         """Select best available device."""
         if requested:
             return requested
-            
-        if torch.backends.mps.is_available():
+        
+        # Check MPS (macOS only) - safely check if backend exists
+        if hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
             self.logger.info("Auto-selected device: mps")
             return 'mps'
         elif torch.cuda.is_available():

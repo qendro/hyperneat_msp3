@@ -13,12 +13,251 @@ Responsibilities:
 
 import torch
 import logging
-from typing import List, Dict, Any
+import time
+from typing import List, Dict, Any, Tuple
 
-from substrate import Substrate
-from batched_sensors import SensorFactory, FlexibleSensorModule
+from batched_sensors import SensorBank
 from batched_scape import BatchedFXScape
 from spec_loader import AgentSpec
+import config
+
+# Lightweight logging (one line per call, easy to comment out)
+def log_gpu(msg: str):
+    """Lightweight GPU logging - one line, easy to disable."""
+    logging.getLogger('gpu_runtime').info(f"GPU: {msg}")
+
+
+# ===================================================================
+# BatchedForward: Scripted Forward Pass
+# ===================================================================
+
+class BatchedForward(torch.nn.Module):
+    """
+    Scripted batched forward pass module.
+    Holds weight buffers and performs forward pass using torch.bmm.
+    """
+    
+    def __init__(self, batched_weights: List[torch.Tensor], device: str):
+        """
+        Initialize forward module with batched weights.
+        
+        Args:
+            batched_weights: List of [batch_size, to_dim, from_dim] weight tensors
+            device: Target device
+        """
+        super().__init__()
+        self.device = device
+        
+        # Register weights as buffers (for TorchScript compatibility)
+        for i, weights in enumerate(batched_weights):
+            # Ensure contiguous and register
+            weights_contig = weights.contiguous()
+            self.register_buffer(f'weights_{i}', weights_contig)
+        
+        self.num_layers = len(batched_weights)
+    
+    def forward(self, activation: torch.Tensor) -> torch.Tensor:
+        """
+        Forward pass through all layers.
+        
+        Args:
+            activation: [batch_size, input_dim] input tensor
+        
+        Returns:
+            [batch_size, output_dim] output tensor
+        """
+        # Forward through layers using batched matrix multiplication
+        for i in range(self.num_layers):
+            weights = getattr(self, f'weights_{i}')  # [batch_size, to_dim, from_dim]
+            
+            # Batched matrix multiply: weights @ activation
+            # activation: [batch_size, from_dim] -> [batch_size, from_dim, 1]
+            activation = torch.bmm(
+                weights,  # [batch_size, to_dim, from_dim]
+                activation.unsqueeze(-1)  # [batch_size, from_dim, 1]
+            ).squeeze(-1)  # [batch_size, to_dim]
+            
+            # Apply activation (tanh)
+            activation = torch.tanh(activation)
+        
+        return activation
+
+
+# ===================================================================
+# FusedEpisodeLoop: Scripted Fused Episode Loop
+# ===================================================================
+
+class FusedEpisodeLoop(torch.nn.Module):
+    """
+    Scripted fused episode loop: sense -> forward -> act for all timesteps.
+    Eliminates per-step Python overhead by fusing the entire loop into a scripted function.
+    """
+    
+    def __init__(
+        self,
+        forward_module: BatchedForward,
+        cache_tensors: List[torch.Tensor],
+        cache_slices: List[Tuple[int, int]],
+        internal_slice: Tuple[int, int],
+        obs_dim: int,
+        batch_size: int,
+        leverage: float,
+        buy_money: float,
+        spread: float,
+        initial_balance: float,
+        max_timesteps: int
+    ):
+        """
+        Initialize fused episode loop.
+        
+        Args:
+            forward_module: Scripted forward pass module
+            cache_tensors: List of [timesteps, vl] cache tensors for cached sensors
+            cache_slices: List of (start, end) slice offsets matching cache_tensors
+            internal_slice: (start, end) slice offset for internal sensor, or None
+            obs_dim: Total observation dimension
+            batch_size: Batch size
+            leverage, buy_money, spread, initial_balance: Trading parameters
+            max_timesteps: Maximum timesteps (for goal flag at end)
+        """
+        super().__init__()
+        self.forward_module = forward_module
+        self.cache_tensors = cache_tensors
+        self.cache_slices = cache_slices
+        self.internal_slice = internal_slice
+        self.obs_dim = obs_dim
+        self.batch_size = batch_size
+        self.leverage = leverage
+        self.buy_money = buy_money
+        self.spread = spread
+        self.initial_balance = initial_balance
+        self.max_timesteps = max_timesteps
+        
+        # Store cache tensors as a simple list
+        # TorchScript supports list indexing, and this avoids wrapper overhead
+        # If TorchScript fails, eager mode will work fine with this structure
+        self.cache_list = [cache.contiguous() for cache in cache_tensors]
+    
+    def forward(
+        self,
+        obs_buffer: torch.Tensor,
+        action_buffer: torch.Tensor,
+        prices: torch.Tensor,
+        position: torch.Tensor,
+        entry_price: torch.Tensor,
+        prev_pc: torch.Tensor,
+        balance: torch.Tensor,
+        realized_pnl: torch.Tensor,
+        units: torch.Tensor,
+        goal_flags: torch.Tensor,
+        chunk_start: int,
+        chunk_end: int,
+        time_stride: int
+    ) -> None:
+        """
+        Execute fused episode loop for timesteps [chunk_start, chunk_end) with stride.
+        All state tensors are modified in-place.
+        
+        Args:
+            obs_buffer: [batch_size, obs_dim] observation buffer (modified in-place)
+            action_buffer: [batch_size, action_dim] action buffer (modified in-place)
+            prices: [timesteps] price tensor
+            position, entry_price, prev_pc, balance, realized_pnl, units: [batch_size] state tensors (modified in-place)
+            goal_flags: [batch_size] boolean goal flags (modified in-place)
+            chunk_start: Starting timestep (inclusive)
+            chunk_end: Ending timestep (exclusive)
+            time_stride: Process every Nth timestep (1 = all timesteps)
+        """
+        # Pre-allocate scratch buffers (reused every step)
+        scratch_trinary = torch.zeros(self.batch_size, device=position.device, dtype=torch.int32)
+        scratch_unrealized = torch.zeros(self.batch_size, device=position.device, dtype=torch.float32)
+        
+        # Loop over timesteps in chunk with stride
+        t = chunk_start
+        while t < chunk_end:
+            # 1. SENSE: Fill obs_buffer from cache tensors
+            obs_buffer.zero_()  # Clear buffer
+            
+            # Fill cached sensors
+            # Simple list indexing - works in both TorchScript and eager mode
+            for i, (start, end) in enumerate(self.cache_slices):
+                cache = self.cache_list[i]  # [timesteps, vl]
+                cache_t = cache[t]  # [vl]
+                # Broadcast to batch: [batch_size, vl]
+                obs_buffer[:, start:end] = cache_t.unsqueeze(0).expand(self.batch_size, -1)
+            
+            # Fill internal sensor (reads from scape state)
+            if self.internal_slice is not None:
+                start, end = self.internal_slice
+                obs_buffer[:, start] = position.float()  # Position
+                obs_buffer[:, start + 1] = entry_price  # Entry price
+                obs_buffer[:, start + 2] = prev_pc  # Previous PC
+            
+            # 2. FORWARD: Substrate forward pass
+            action_buffer[:] = self.forward_module(obs_buffer)
+            
+            # 3. ACT & STEP: Update scape state (fused)
+            actions = action_buffer[:, 0]  # [batch_size]
+            current_price = prices[t]
+            
+            # Trinary action decode
+            scratch_trinary[:] = torch.where(
+                actions >= 0.33,
+                torch.ones_like(actions, dtype=torch.int32),
+                torch.where(
+                    actions <= -0.33,
+                    -torch.ones_like(actions, dtype=torch.int32),
+                    torch.zeros_like(actions, dtype=torch.int32)
+                )
+            )
+            
+            # Compute masks
+            has_position = position != 0
+            should_close = has_position & (scratch_trinary == 0)
+            should_reverse = has_position & (position != scratch_trinary) & (scratch_trinary != 0)
+            should_open = ~has_position & (scratch_trinary != 0)
+            
+            # Unrealized P&L compute
+            change = current_price - entry_price
+            scratch_unrealized[:] = position.float() * change * units.float()
+            
+            # Close positions (for close or reverse)
+            close_mask = should_close | should_reverse
+            balance[:] = torch.where(close_mask, balance + scratch_unrealized, balance)
+            realized_pnl[:] = torch.where(close_mask, realized_pnl + scratch_unrealized, realized_pnl)
+            position[:] = torch.where(close_mask, torch.zeros_like(position), position)
+            entry_price[:] = torch.where(close_mask, torch.zeros_like(entry_price), entry_price)
+            units[:] = torch.where(close_mask, torch.zeros_like(units), units)
+            prev_pc[:] = torch.where(close_mask, torch.zeros_like(prev_pc), prev_pc)
+            
+            # Open positions (for new or reverse)
+            open_mask = should_open | should_reverse
+            entry = current_price + self.spread * scratch_trinary.float()
+            units_new = torch.round((self.buy_money * self.leverage) / entry).int()
+            position[:] = torch.where(open_mask, scratch_trinary, position)
+            entry_price[:] = torch.where(open_mask, entry, entry_price)
+            units[:] = torch.where(open_mask, units_new, units)
+            prev_pc[:] = torch.where(open_mask, torch.zeros_like(prev_pc), prev_pc)
+            
+            # Update prev_pc for agents in position
+            in_position = position != 0
+            change = current_price - entry_price
+            percentage_change = torch.where(
+                entry_price > 0,
+                (change / entry_price) * 100.0,
+                torch.zeros_like(change)
+            )
+            prev_pc[:] = torch.where(in_position, percentage_change, prev_pc)
+            
+            # Update goal flags (net_worth <= 100 or t == max_timesteps-1)
+            unrealized = position.float() * (current_price - entry_price) * units.float()
+            net_worth = balance + unrealized
+            balance_halt = net_worth <= 100.0
+            end_of_episode = (t == self.max_timesteps - 1)
+            goal_flags[:] = goal_flags | balance_halt | end_of_episode
+            
+            # Advance timestep
+            t += time_stride
 
 
 class BatchedAgentExecutor:
@@ -35,6 +274,7 @@ class BatchedAgentExecutor:
             agent_specs: List of AgentSpec instances (must share same template)
             device: Target device ('mps', 'cuda', 'cpu')
         """
+        init_start = time.perf_counter()
         self.logger = logging.getLogger('gpu_runtime')
         self.device = device
         self.batch_size = len(agent_specs)
@@ -47,9 +287,9 @@ class BatchedAgentExecutor:
         template = agent_specs[0]
         
         # Extract configuration
-        # Use tuning.max_attempts for number of cycles (from Erlang tuning_duration calculation)
-        # This varies based on opmode (gt vs benchmark) and config.erl tuning_duration()
-        self.timesteps = template.tuning.max_attempts
+        # Episode length comes from scape_data.timesteps (e.g., 800)
+        # Do not clamp to tuning.max_attempts; scape window drives runtime
+        self.timesteps = template.scape_data.timesteps
         
         # Validate that price data is long enough for the requested timesteps
         price_data_length = len(template.scape_data.prices)
@@ -59,37 +299,52 @@ class BatchedAgentExecutor:
                 f"but only have {price_data_length} prices"
             )
         
-        # 1. Build Substrate (shared structure, batched weights)
-        self.layer_sizes = self._extract_layer_sizes(template)
-        self.substrate = Substrate(
-            layer_sizes=self.layer_sizes,
-            connections=template.connections,
-            activation=template.neurons[0].activation if template.neurons else 'tanh',
-            device=device
-        )
+        log_gpu(f"BatchedExecutor init: batch_size={self.batch_size} timesteps={self.timesteps} device={device}")
         
-        # Stack weights for batch execution: [batch_size, to_dim, from_dim] per layer
+        # 1. Stack weights for batch execution: [batch_size, to_dim, from_dim] per layer
+        stack_start = time.perf_counter()
         self.batched_weights = self._stack_weights(agent_specs)
+        # Ensure contiguous for optimal performance
+        self.batched_weights = [w.contiguous() for w in self.batched_weights]
+        stack_ms = (time.perf_counter() - stack_start) * 1000.0
         
-        # 2. Build Sensors (using flexible sensor system)
-        self.sensor_factory = SensorFactory(device=device)
-        self.sensors = []
-        for sensor_config in template.sensors:
-            sensor_dict = self._sensor_config_to_dict(sensor_config)
-            sensor = self.sensor_factory.create_sensor(sensor_dict, template.scape_data)
-            self.sensors.append(sensor)
+        # Build scripted forward module
+        forward_start = time.perf_counter()
+        self.forward_module = BatchedForward(self.batched_weights, device=device)
+        # Script/compile for optimal performance (if supported)
+        # Note: MPS may not support TorchScript, so we try and fallback gracefully
+        forward_scripted = False
+        try:
+            with torch.no_grad():
+                self.forward_module = torch.jit.script(self.forward_module)
+            forward_scripted = True
+            self.logger.info("FORWARD_SCRIPTED | status=success")
+        except Exception as e:
+            # Fallback to eager mode (still fast, just not scripted)
+            self.logger.info(f"FORWARD_SCRIPTED | status=failed error={str(e)[:100]} mode=eager")
+        forward_ms = (time.perf_counter() - forward_start) * 1000.0
         
-        # Separate internal sensor if present
-        self.internal_sensor = None
-        self.price_sensors = []
-        for sensor in self.sensors:
-            if sensor.name == 'fx_Internals':
-                self.internal_sensor = sensor
-            else:
-                self.price_sensors.append(sensor)
+        # 2. Build SensorBank with precomputed caches (fast path)
+        sensors_start = time.perf_counter()
+        sensor_configs = [self._sensor_config_to_dict(s) for s in template.sensors]
+        prices_tensor = torch.tensor(
+            template.scape_data.prices,
+            device=device,
+            dtype=torch.float32
+        )
+        self.sensor_bank = SensorBank(
+            sensor_configs=sensor_configs,
+            prices=prices_tensor,
+            device=device,
+            batch_size=self.batch_size,
+            timesteps=self.timesteps,
+            scape_data=template.scape_data
+        )
+        sensors_ms = (time.perf_counter() - sensors_start) * 1000.0
         
         # 3. Build Batched Scape
         # Get prices from scape_data (already loaded as numpy array)
+        scape_start = time.perf_counter()
         prices_tensor = torch.tensor(
             template.scape_data.prices, 
             device=device, 
@@ -101,19 +356,79 @@ class BatchedAgentExecutor:
             prices=prices_tensor,
             device=device
         )
+        scape_ms = (time.perf_counter() - scape_start) * 1000.0
         
         # 4. Pre-allocate buffers
+        buffers_start = time.perf_counter()
         self._allocate_buffers()
-    
-    def _extract_layer_sizes(self, spec: AgentSpec) -> List[int]:
-        """Extract layer sizes from spec."""
-        if hasattr(spec.connections, 'layer_sizes') and spec.connections.layer_sizes:
-            return spec.connections.layer_sizes
+        buffers_ms = (time.perf_counter() - buffers_start) * 1000.0
         
-        # Fallback: sum sensor/actuator VLs
-        sensor_vl = sum(s.vl for s in spec.sensors)
-        actuator_vl = sum(a.vl for a in spec.actuators)
-        return [sensor_vl, actuator_vl]
+        # 5. Build fused episode loop module (scripted fast path)
+        loop_start = time.perf_counter()
+        self.chunk_size = config.GPU_CHUNK_SIZE
+        self.time_stride = config.GPU_TIME_STRIDE
+        
+        # Get cache tensors and slices from sensor bank
+        cache_tensors = self.sensor_bank.get_cache_tensors()
+        cache_slices = self.sensor_bank.get_cache_slices()
+        internal_slice = self.sensor_bank.get_internal_slice()
+        obs_dim = sum(end - start for start, end in self.sensor_bank.slice_metadata)
+        
+        # Build fused loop module
+        self.fused_loop = FusedEpisodeLoop(
+            forward_module=self.forward_module,
+            cache_tensors=cache_tensors,
+            cache_slices=cache_slices,
+            internal_slice=internal_slice,
+            obs_dim=obs_dim,
+            batch_size=self.batch_size,
+            leverage=self.scape.leverage,
+            buy_money=self.scape.buy_money,
+            spread=self.scape.spread,
+            initial_balance=self.scape.initial_balance,
+            max_timesteps=self.timesteps
+        )
+        
+        # Try to script the fused loop (may fail on MPS, fallback to eager)
+        loop_scripted = False
+        try:
+            with torch.no_grad():
+                self.fused_loop = torch.jit.script(self.fused_loop)
+            loop_scripted = True
+            self.logger.info("LOOP_SCRIPTED | status=success")
+        except Exception as e:
+            self.logger.info(f"LOOP_SCRIPTED | status=failed error={str(e)[:100]} mode=eager")
+        
+        # Verify scripted status (double-check using multiple methods)
+        forward_type_name = type(self.forward_module).__name__
+        loop_type_name = type(self.fused_loop).__name__
+        
+        # Check if scripted: ScriptModule, RecursiveScriptModule, or has _c attribute
+        forward_is_scripted = (
+            'Script' in forward_type_name or 
+            hasattr(self.forward_module, '_c') or
+            hasattr(self.forward_module, 'graph')
+        )
+        loop_is_scripted = (
+            'Script' in loop_type_name or 
+            hasattr(self.fused_loop, '_c') or
+            hasattr(self.fused_loop, 'graph')
+        )
+        
+        self.logger.info(
+            f"SCRIPT_VERIFY | forward_scripted={forward_is_scripted} loop_scripted={loop_is_scripted} "
+            f"forward_type={forward_type_name} loop_type={loop_type_name}"
+        )
+        
+        loop_ms = (time.perf_counter() - loop_start) * 1000.0
+        
+        total_ms = (time.perf_counter() - init_start) * 1000.0
+        self.logger.info(
+            f"INIT_TIMING | batch_size={self.batch_size} timesteps={self.timesteps} "
+            f"stack_ms={stack_ms:.1f} forward_compile_ms={forward_ms:.1f} "
+            f"sensors_ms={sensors_ms:.1f} scape_ms={scape_ms:.1f} "
+            f"buffers_ms={buffers_ms:.1f} loop_compile_ms={loop_ms:.1f} total_ms={total_ms:.1f}"
+        )
     
     def _sensor_config_to_dict(self, sensor_config: Any) -> Dict[str, Any]:
         """Convert SensorConfig to dict for sensor factory."""
@@ -154,8 +469,8 @@ class BatchedAgentExecutor:
     
     def _allocate_buffers(self):
         """Pre-allocate observation and action buffers."""
-        # Observation dimension: sum of all sensor VLs
-        obs_dim = sum(s.vl for s in self.sensors)
+        # Observation dimension: sum of all sensor VLs (from sensor_bank)
+        obs_dim = sum(end - start for start, end in self.sensor_bank.slice_metadata)
         
         # Observation buffer: [batch_size, obs_dim]
         self.obs_buffer = torch.zeros(
@@ -174,107 +489,97 @@ class BatchedAgentExecutor:
     def execute_episode(self) -> List[Dict[str, Any]]:
         """
         Execute full episode for all agents in batch.
-        Sequential timestep processing, all on GPU.
+        Uses fused episode loop for optimal performance.
         
         Returns:
             List of result dicts [{agent_id, fitness, cycles, goal}]
         """
+        start_time = time.perf_counter()
+        
         # Reset scape state
         self.scape.reset()
         
-        # Sequential timestep processing (all on GPU)
-        for t in range(self.timesteps):
-            # 1. SENSE: Generate observations for all agents
-            self._sense_timestep(t)
-            
-            # 2. FORWARD: Substrate forward pass (batched)
-            self._forward_timestep()
-            
-            # 3. ACT & STEP: Update scape state (batched)
-            self._act_and_step_timestep(t)
+        # Run fused episode loop (all on GPU, no Python per-step)
+        self._run_episode()
         
-        # 4. EXTRACT FITNESS: Get fitness for all agents
-        fitness_tensor = self.scape.get_fitness()  # [batch_size] on GPU
+        self._sync_device()
+        exec_time_ms = int((time.perf_counter() - start_time) * 1000)
+        log_gpu(f"Episode complete: batch_size={self.batch_size} timesteps={self.timesteps} exec_time_ms={exec_time_ms}")
+        self.logger.info(
+            f"EPISODE_TIMING | batch_size={self.batch_size} timesteps={self.timesteps} "
+            f"exec_ms={exec_time_ms}"
+        )
+        
+        # EXTRACT FITNESS: Get fitness and halt flags for all agents
+        fitness_tensor, goal_flags = self.scape.get_fitness_and_goals()  # [batch_size] on GPU
         
         # Convert to results (CPU transfer only at end)
         results = []
         for i, spec in enumerate(self.specs):
             fitness = fitness_tensor[i].item()  # CPU call only at end
+            goal = goal_flags[i].item() if goal_flags is not None else False
             results.append({
                 'agent_id': spec.agent_id,
                 'fitness': fitness,
                 'cycles': self.timesteps,
-                'goal': False  # Placeholder
+                'goal': goal
             })
         
         return results
     
-    def _sense_timestep(self, t: int):
+    def _run_episode(self):
         """
-        Generate observations for all agents at timestep t (all on GPU).
-        
-        Args:
-            t: Current timestep
+        Fused episode loop: sense -> forward -> act for all timesteps.
+        Uses scripted chunked execution to eliminate per-step Python overhead.
+        All operations on GPU, no Python per-step overhead.
         """
-        obs_offset = 0
-        
-        # Process price sensors (PLI, PCI, etc.)
-        for sensor in self.price_sensors:
-            sensor_vl = sensor.vl
-            sensor_output = self.obs_buffer[:, obs_offset:obs_offset + sensor_vl]
+        with torch.no_grad():
+            # Process timesteps in chunks using scripted fused loop
+            # Outer loop only advances chunk_start; inner loop is scripted
+            chunk_start = 0
+            while chunk_start < self.timesteps:
+                chunk_end = min(chunk_start + self.chunk_size, self.timesteps)
+                
+                # Call scripted fused loop for this chunk
+                # All state tensors are passed and modified in-place
+                self.fused_loop(
+                    obs_buffer=self.obs_buffer,
+                    action_buffer=self.action_buffer,
+                    prices=self.scape.prices,
+                    position=self.scape.position,
+                    entry_price=self.scape.entry_price,
+                    prev_pc=self.scape.prev_pc,
+                    balance=self.scape.balance,
+                    realized_pnl=self.scape.realized_pnl,
+                    units=self.scape.units,
+                    goal_flags=self.scape.goal_flags,
+                    chunk_start=chunk_start,
+                    chunk_end=chunk_end,
+                    time_stride=self.time_stride
+                )
+                
+                # Update scape's current_timestep for goal flag at end
+                self.scape.current_timestep = chunk_end - 1
+                
+                # Advance to next chunk
+                chunk_start = chunk_end
             
-            # Generate observation for all agents in batch
-            # Since price sensors are stateless and use same price data,
-            # we can compute once and broadcast, or compute per agent if needed
-            # For now, compute for first agent and broadcast (optimization)
-            single_output = torch.zeros(sensor_vl, device=self.device, dtype=torch.float32)
-            sensor.sense(t, single_output)
-            
-            # Broadcast to all agents (they share same price data)
-            sensor_output[:] = single_output.unsqueeze(0).expand(self.batch_size, -1)
-            
-            obs_offset += sensor_vl
-        
-        # Process internal sensor (reads from scape state)
-        if self.internal_sensor:
-            internal_output = self.internal_sensor.read_state(self.scape)  # [batch_size, 3]
-            internal_vl = self.internal_sensor.vl
-            self.obs_buffer[:, obs_offset:obs_offset + internal_vl] = internal_output
-            obs_offset += internal_vl
+            # Ensure goal flag is set at the very end of episode (t == timesteps-1)
+            # This handles cases where stride might skip the last timestep
+            if self.timesteps > 0:
+                final_t = self.timesteps - 1
+                self.scape.current_timestep = final_t
+                # Set goal flag for end of episode
+                self.scape.goal_flags[:] = self.scape.goal_flags | True
     
-    def _forward_timestep(self):
-        """
-        Substrate forward pass for all agents (batched, all on GPU).
-        """
-        # Forward through layers using batched matrix multiplication
-        activation = self.obs_buffer  # [batch_size, obs_dim]
-        
-        for layer_idx, weights in enumerate(self.batched_weights):
-            # weights: [batch_size, to_dim, from_dim]
-            # activation: [batch_size, from_dim]
-            
-            # Batched matrix multiply
-            activation = torch.bmm(
-                weights,  # [batch_size, to_dim, from_dim]
-                activation.unsqueeze(-1)  # [batch_size, from_dim, 1]
-            ).squeeze(-1)  # [batch_size, to_dim]
-            
-            # Apply activation (tanh)
-            activation = torch.tanh(activation)
-        
-        # Store actions
-        self.action_buffer[:] = activation
-    
-    def _act_and_step_timestep(self, t: int):
-        """
-        Process actions and update scape state (batched, all on GPU).
-        
-        Args:
-            t: Current timestep
-        """
-        # Extract action signal (first dimension, typically single scalar)
-        actions = self.action_buffer[:, 0]  # [batch_size]
-        
-        # Step scape (all on GPU)
-        self.scape.step_batch(actions, t)
 
+    def _sync_device(self):
+        """Synchronize device to get accurate timing when using accelerators."""
+        try:
+            if self.device.startswith('cuda') and torch.cuda.is_available():
+                torch.cuda.synchronize()
+            elif self.device == 'mps' and hasattr(torch, "mps") and torch.mps.is_available():
+                torch.mps.synchronize()
+        except Exception:
+            # Do not fail if sync is unsupported
+            pass

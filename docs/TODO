@@ -1,13 +1,6 @@
-Implemeted Python Batching implementation but did not test
-- Test
-- Clean up erlang
-
-Optimize python
-
-
-Optimize GPU agent to be not sequential
-Optimize build time so that each agent builds their own structure 
-
-Assess ability to send from multiple python processes to one external python port that runs the GPU
-
-    
+### Top TODOs
+- Test GPU fastpath Phase 2 (scripted/chunked loop) after implementation and gather timing stats (sense/act/forward).
+- Clean up Erlang side if needed once GPU changes land (protocol/log compatibility).
+- Optimize GPU agent to avoid per-step Python (follow `docs/GPU_FASTPATH_PHASE2.md`).
+- Explore per-agent build-time optimization if applicable.
+- Evaluate multi-Python-process to single GPU port fan-in (feasibility/architecture).
