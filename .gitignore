@@ -55,15 +55,24 @@ htmlcov/
 .tox/
 .hypothesis/
 
-# Logs
+# Logs and runtime data (large files)
 *.log
 data/logs/
 *.log.*
 
-# Data files (generated/runtime)
-data/gpu_specs/*.erl
-data/fx_tables/*.txt
-data/fx_tables/EURUSD*
+# Data files (generated/runtime - exclude all large data)
+data/gpu_specs/
+data/fx_tables/
+!data/fx_tables/metadata
+
+# Virtual environment (can be large)
+.venv/
+venv/
+env/
+ENV/
+
+# Git objects and packs (if repo gets too large)
+.git/objects/pack/*.pack
 
 # IDE and Editor files
 .vscode/
