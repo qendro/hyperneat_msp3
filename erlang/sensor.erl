@@ -20,10 +20,12 @@ loop(Id,ExoSelf_PId,Cx_PId,Scape,SensorName,VL,Parameters,Fanout_PIds)->
 			SensoryVector = sensor:SensorName(ExoSelf_PId,VL,Parameters,Scape),
 			%qlog:l3msg(ExoSelf_PId, io_lib:format("Sensor(~p) -> Neurons | MSG: {~p, forward, [~p...~p]} | Length: ~p | Fanout to: ~p", [SensorName, self(), hd(SensoryVector), lists:last(SensoryVector), length(SensoryVector), Fanout_PIds])),
 			%qlog:l1msg(self(), "DEBUG: Sensor " ++ atom_to_list(SensorName) ++ " sending data to substrate: " ++ lists:flatten(io_lib:format("~p", [lists:sublist(SensoryVector, 5)])) ++ " (showing first 5 elements)"),
+			%qlog:agent_track(io_lib:format("Agent: ~p | Sync | SensorName: ~p", [Id, SensorName])),
 			[Pid ! {self(),forward,SensoryVector} || Pid <- Fanout_PIds],
 			loop(Id,ExoSelf_PId,Cx_PId,Scape,SensorName,VL,Parameters,Fanout_PIds);
 		{ExoSelf_PId,terminate} ->
 			%io:format("Sensor:~p is terminating.~n",[Id]),
+			%qlog:agent_track(io_lib:format("Agent: ~p | Terminate | SensorName: ~p~n", [Id, SensorName])),
 			ok
 	end.
 %The sensor process accepts only 2 types of messages, both from the cortex. The sensor can either be triggered to begin gathering sensory data based on its sensory role, or terminate if the cortex requests so.

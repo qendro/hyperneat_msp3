@@ -17,10 +17,10 @@ min_profit_threshold() -> 0.000150.          % Options: 0.00001-0.01 (minimum pr
 
 %% === Data Parameters ===
 primary_currency_pair() -> 'EURUSD1'.         % Options: 'EURUSD1', 'EURUSD1_LIVE', 'EURUSD15', 'EURUSD30', 'EURUSD60'
-data_start_index() -> 1000.                  % Options: 1-N (starting row for training data)
+data_start_index() -> 1000000.                  % Options: 1-N (starting row for training data)
 data_end_index() -> 200.                     % Options: data_start_index+1 to N (ending row for training)
 benchmark_end_index() -> last.                % Options: last, or specific number (ending row for benchmark)
-market_props_start() -> 800.                 % Options: 1-N (market analysis start point)
+market_props_start() -> 900000.                 % Options: 1-N (market analysis start point)
 market_props_end() -> 200.                   % Options: market_props_start+1 to N (market analysis end)
 
 %% === Sensor Configuration - Standard Forex Trader ===
@@ -36,10 +36,10 @@ internal_sensor_dimensions() -> 3.           % Options: 1-10 (trading state dime
 
 %% === Evolution Parameters ===
 %% DEBUG_DELETE_CONFIG: reduced population and run length for small GPU/Erlang parity test
-specie_size_limit() -> 5.                    % Options: 1-100 (max agents per species)
-init_specie_size() -> 5.                     % Options: 1-50 (initial agents per species)
-evaluations_limit() -> 1.                    % Options: 10-100000 (max evaluations per run)
-generation_limit() -> 1.                     % Options: 1-1000 (max generations per run)
+specie_size_limit() -> 100.                    % Options: 1-100 (max agents per species)
+init_specie_size() -> 20.                     % Options: 1-50 (initial agents per species)
+evaluations_limit() -> 2.                    % Options: 10-100000 (max evaluations per run)
+generation_limit() -> 2.                     % Options: 1-1000 (max generations per run)
 survival_percentage() -> 0.5.                % Options: 0.1-0.9 (percentage of agents that survive)
 tot_runs() -> 1.                             % Options: 1-100 (number of benchmark runs)
 
@@ -66,8 +66,8 @@ substrate_plasticities() -> [none].          % Options: none, hebbian, ojas, ite
 substrate_linkforms() -> [l2l_feedforward].  % Options: l2l_feedforward, jordan_recurrent, fully_connected
 
 %% === Substrate Parameters ===
-substrate_depth() -> 3.                      % Options: 0-10 (number of hidden layers in substrate, 0=no hidden, 1=single hidden layer)
-substrate_density() -> 20.                    % Options: 1-20 (density for dimensions beyond the first two, typical: 3-10)
+substrate_depth() -> 7.                      % Options: 0-10 (number of hidden layers in substrate, 0=no hidden, 1=single hidden layer)
+substrate_density() -> 30.                    % Options: 1-20 (density for dimensions beyond the first two, typical: 3-10)
 substrate_second_dimension() -> 1.           % Options: 1-10 (density for the second dimension in substrate, typically 1)
 neural_aggregation_functions() -> [dot_product]. % Options: dot_product, mult_product, diff
 tuning_selection_functions() -> [dynamic_random]. % Options: all, all_random, recent, recent_random, lastgen, lastgen_random
@@ -105,7 +105,7 @@ send_to_gpu() -> true.                      % Options: true, false (temporary GP
 python_executable() -> "../../.venv/bin/python3".  % Options: path to Python 3 executable (use venv for GPU dependencies)
 
 %% === GPU Configuration ===
-gpu_request_timeout() -> 120000. % Timeout (ms) to wait for GPU eval before penalizing
-gpu_max_queue_size() -> 20.    % Max queue size for backpressure flow control (gpu_port)
+gpu_request_timeout() -> 9000000. % Timeout (ms) to wait for GPU eval before penalizing
+gpu_max_queue_size() -> 50.    % Max queue size for backpressure flow control (gpu_port)
 %% === Fitness Configuration ===
 fitness_offset() -> 300.0.                        % Options: any positive number (offset added to all fitness values to ensure positive)

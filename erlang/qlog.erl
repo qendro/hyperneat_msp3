@@ -1,6 +1,6 @@
 
 -module(qlog).
--export([agent/2, l1msg/2, l2msg/2, l3msg/2, morph/2, agent_morph/2, delete_agent_folder/1, delete_log_folder/0, delete_all/0, init_debug/2, spawn_debug/2, ets_debug/2, process_debug/2, population/2, architecture/2, training/2, trading/2, genotype_snapshot/2, genotype_creation/1, genotype_mutation/3, genotype_fitness/3, genotype_weight_update/3, log_comment/2, generation_boundary/3, lineage_tracking/3, population_summary/2, evolution_milestone/2, benchmarker/2, gpu_spec/1, gpu_manager/1, gpu_timing/1, gpu_batch/1]).
+-export([agent/2, l1msg/2, l2msg/2, l3msg/2, morph/2, agent_morph/2, delete_agent_folder/1, delete_log_folder/0, delete_all/0, init_debug/2, spawn_debug/2, ets_debug/2, process_debug/2, population/2, architecture/2, training/2, trading/2, genotype_snapshot/2, genotype_creation/1, genotype_mutation/3, genotype_fitness/3, genotype_weight_update/3, log_comment/2, generation_boundary/3, lineage_tracking/3, population_summary/2, evolution_milestone/2, benchmarker/2, gpu_spec/1, gpu_manager/1, gpu_timing/1, gpu_batch/1, agent_track/1]).
 -include("records.hrl").
 
 %% ============================================================================
@@ -243,6 +243,16 @@ gpu_batch(Msg) ->
     RootDir = get_log_root_dir(),
     BenchDir = filename:join(RootDir, "Benchmarker"),
     BenchFile = filename:join(BenchDir, "gpu_batch.log"),
+    ok = filelib:ensure_dir(BenchFile),
+    Timestamp = format_timestamp(),
+    Line = io_lib:format("~s | ~s~n", [Timestamp, Msg]),
+    ok = file:write_file(BenchFile, Line, [append]).
+
+%% Log agent tracking events (agent lifecycle, state changes, etc.)
+agent_track(Msg) ->
+    RootDir = get_log_root_dir(),
+    BenchDir = filename:join(RootDir, "Benchmarker"),
+    BenchFile = filename:join(BenchDir, "agent_tracker.log"),
     ok = filelib:ensure_dir(BenchFile),
     Timestamp = format_timestamp(),
     Line = io_lib:format("~s | ~s~n", [Timestamp, Msg]),

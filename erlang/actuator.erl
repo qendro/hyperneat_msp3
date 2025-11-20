@@ -23,6 +23,7 @@ loop(Id,ExoSelf_PId,Cx_PId,Scape,AName,Parameters,{[From_PId|Fanin_PIds],MFanin_
 			loop(Id,ExoSelf_PId,Cx_PId,Scape,AName,Parameters,{Fanin_PIds,MFanin_PIds},lists:append(Input,Acc));
 		{ExoSelf_PId,terminate} ->
 			%io:format("Actuator:~p is terminating.~n",[self()])
+			qlog:agent_track(io_lib:format("Agent: ~p | Terminate | ActuatorName: ~p", [Id, AName])),
 			ok
 	end;
 loop(Id,ExoSelf_PId,Cx_PId,Scape,AName,Parameters,{[],MFanin_PIds},Acc)->

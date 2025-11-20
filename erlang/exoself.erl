@@ -200,8 +200,17 @@ loop(S,gt)->
 									handle_eval_completed(S#state{retry_count = 0}, -1000, 0, 0, false)
 							end
 					after config:gpu_request_timeout() ->
-						qlog:agent(self(), io_lib:format("GPU_TIMEOUT | timeout after ~pms", [config:gpu_request_timeout()])),
-						handle_eval_completed(S#state{retry_count = 0}, -1000, 0, 0, false)
+						qlog:agent(self(), io_lib:format("GPU_TIMEOUT | timeout after ~pms, | AgentID=~p", [config:gpu_request_timeout(), S#state.agent_id])),
+						case S#state.retry_count < 3 of
+							true ->
+								NewRetryCount = S#state.retry_count + 1,
+								qlog:agent(self(), io_lib:format("GPU_TIMEOUT_RETRY | attempt=~p/~p", [NewRetryCount, 3])),
+								timer:sleep(100),
+								loop(S#state{retry_count = NewRetryCount}, gt);
+							false ->
+								qlog:agent(self(), io_lib:format("GPU_TIMEOUT_FAILED | max retries exceeded, penalty fitness", [])),
+								handle_eval_completed(S#state{retry_count = 0}, -1000, 0, 0, false)
+						end
 					end
 			end;
 		false ->

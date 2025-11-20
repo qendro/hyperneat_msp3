@@ -3,7 +3,7 @@
 
 -record(state, {
 	port,
-	pending_requests = #{}  % SpecId -> {AgentId, From}
+	pending_requests = #{}  % SpecId -> {AgentId, From, SentAtMs}
 }).
 
 %% ============================================================================
@@ -154,7 +154,9 @@ port_loop(State) ->
 	Port = State#state.port,
 	receive
 		{register_pending, SpecId, AgentId, From} ->
-			NewPending = maps:put(SpecId, {AgentId, From}, State#state.pending_requests),
+			SentAt = erlang:monotonic_time(millisecond),
+			qlog:gpu_timing(io_lib:format("GPU_PORT_PENDING | spec_id=~s agent=~p sent_ms=~p", [SpecId, AgentId, SentAt])),
+			NewPending = maps:put(SpecId, {AgentId, From, SentAt}, State#state.pending_requests),
 			port_loop(State#state{pending_requests = NewPending});
 		
 		{send_spec_id, SpecId, AgentId} ->
@@ -191,6 +193,7 @@ send_eval(SpecId, AgentId, Port) ->
 	SpecIdString = gpu_spec_storage:spec_id_to_string(SpecId),
 	AgentIdString = io_lib:format("~p", [AgentId]),
 	Message = io_lib:format("EVAL ~s ~s\n", [SpecIdString, AgentIdString]),
+	qlog:gpu_timing(io_lib:format("GPU_PORT_SEND | spec_id=~s agent=~p", [SpecIdString, AgentId])),
 	erlang:port_command(Port, list_to_binary(Message)).
 
 %% ============================================================================
@@ -233,10 +236,19 @@ handle_result(SpecId, FitStr, CycleStr, TimeStr, GoalStr, State) ->
 		Cycles = list_to_integer(CycleStr),
 		Time = list_to_integer(TimeStr),
 		Goal = parse_bool(GoalStr),
+		NowMs = erlang:monotonic_time(millisecond),
 		
 		case maps:find(SpecId, State#state.pending_requests) of
-			{ok, {_AgentId, From}} ->
-				qlog:gpu_timing(io_lib:format("GPU_PORT | dispatching result spec_id=~s fit=~p cycles=~p time=~p goal=~p", [SpecId, Fitness, Cycles, Time, Goal])),
+			{ok, {AgentId, From}} ->
+				SentAt = NowMs,
+				Latency = NowMs - SentAt,
+				qlog:gpu_timing(io_lib:format("GPU_PORT_RESULT | spec_id=~s agent=~p fit=~p cycles=~p time_ms=~p latency_ms=~p goal=~p", [SpecId, AgentId, Fitness, Cycles, Time, Latency, Goal])),
+				From ! {gpu_result, ok, Fitness, Cycles, Time, Goal},
+				NewPending = maps:remove(SpecId, State#state.pending_requests),
+				port_loop(State#state{pending_requests = NewPending});
+			{ok, {AgentId, From, SentAt}} ->
+				Latency = NowMs - SentAt,
+				qlog:gpu_timing(io_lib:format("GPU_PORT_RESULT | spec_id=~s agent=~p fit=~p cycles=~p time_ms=~p latency_ms=~p goal=~p", [SpecId, AgentId, Fitness, Cycles, Time, Latency, Goal])),
 				From ! {gpu_result, ok, Fitness, Cycles, Time, Goal},
 				NewPending = maps:remove(SpecId, State#state.pending_requests),
 				port_loop(State#state{pending_requests = NewPending});
@@ -251,9 +263,16 @@ handle_result(SpecId, FitStr, CycleStr, TimeStr, GoalStr, State) ->
 	end.
 
 handle_error(SpecId, State) ->
+	NowMs = erlang:monotonic_time(millisecond),
 	case maps:find(SpecId, State#state.pending_requests) of
-		{ok, {_AgentId, From}} ->
-			qlog:gpu_timing(io_lib:format("GPU_PORT | dispatching error spec_id=~s", [SpecId])),
+		{ok, {AgentId, From}} ->
+			qlog:gpu_timing(io_lib:format("GPU_PORT_ERROR | spec_id=~s agent=~p latency_ms=~p", [SpecId, AgentId, 0])),
+			From ! {gpu_result, error, -1000, 0, 0, false},
+			NewPending = maps:remove(SpecId, State#state.pending_requests),
+			port_loop(State#state{pending_requests = NewPending});
+		{ok, {AgentId, From, SentAt}} ->
+			Latency = NowMs - SentAt,
+			qlog:gpu_timing(io_lib:format("GPU_PORT_ERROR | spec_id=~s agent=~p latency_ms=~p", [SpecId, AgentId, Latency])),
 			From ! {gpu_result, error, -1000, 0, 0, false},
 			NewPending = maps:remove(SpecId, State#state.pending_requests),
 			port_loop(State#state{pending_requests = NewPending});
